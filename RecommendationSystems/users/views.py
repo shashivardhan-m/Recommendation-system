@@ -1,232 +1,331 @@
-import os
+"""
+Django views for the Hybrid Movie Recommendation System.
+
+Provides request handling for:
+- User registration and authentication
+- Recommendation generation (popularity, collaborative, content-based, hybrid)
+- Gemini reranking (optional layer)
+- PDF export of recommendations
+
+Keep views focused on request/response flow; business logic in separate modules.
+"""
+
+import json
+import logging
+from typing import Dict, List, Any, Optional
+
 from django.shortcuts import render, redirect
 from django.contrib import messages
-from django.core.files.storage import FileSystemStorage
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponse
-from django.views.decorators.csrf import csrf_exempt
-from xhtml2pdf import pisa
-from django.template.loader import get_template
-from google import genai
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from django.http import JsonResponse, HttpResponse
+from django.views.decorators.csrf import csrf_protect
+from django.contrib.auth import authenticate, login, logout
+from django.core.exceptions import ValidationError
+
+from .forms import UserRegistrationForm
 from .models import UserRegistrationModel
-from users.forms import UserRegistrationForm
 
-# ✅ Gemini API Key
-genai.configure(api_key="REDACTED_REVOKED_GOOGLE_API_KEY")
+# Import recommendation modules
+from recommendation.data_loader import load_ml100k, get_dataset_info
+from recommendation.collaborative import train_svd_model, predict_rating, get_top_n_predictions
+from recommendation.content_based import load_item_metadata, compute_content_similarity, get_content_based_recommendations, get_item_title
+from recommendation.hybrid import hybrid_recommendations, train_hybrid_system
+from recommendation.gemini_reranker import (
+    is_available, rerank_candidates, fallback_rerank, GeminiResponse
+)
+from recommendation.evaluator import evaluate_recommendations
+from recommendation.config import CONFIG, validate_config
 
-client = genai.Client(api_key="REDACTED_REVOKED_GOOGLE_API_KEY")
-
-
-# ✅ Pydantic Schemas for Structured Output
-
-class GenerateResponse(BaseModel):
-    """Response schema for generate task - synthetic user-item interaction data"""
-    task_type: str = Field(description="Type of task, should be 'generate'")
-    synthetic_data: str = Field(description="Generated synthetic user-item interaction data using GANs/VAEs")
-    users_generated: Optional[int] = Field(default=0, description="Number of synthetic users generated")
-    items_generated: Optional[int] = Field(default=0, description="Number of synthetic items generated")
-    interactions_generated: Optional[int] = Field(default=0, description="Number of synthetic interactions generated")
+logger = logging.getLogger(__name__)
 
 
-class ColdStartResponse(BaseModel):
-    """Response schema for cold_start task - cold-start problem solutions"""
-    task_type: str = Field(description="Type of task, should be 'cold_start'")
-    explanation: str = Field(description="Explanation of how GANs/VAEs/Hybrids solve cold-start")
-    strategies: List[str] = Field(description="List of recommended strategies")
-    recommended_approach: str = Field(description="Recommended approach for the specific scenario")
+# Initialize dataset loader on import
+dataset_loader = load_ml100k()
+dataset_info = get_dataset_info()
+
+# Validate configuration
+config_valid = validate_config()
 
 
-class DiversityResponse(BaseModel):
-    """Response schema for diversity task - diversity enhancement suggestions"""
-    task_type: str = Field(description="Type of task, should be 'diversity'")
-    techniques: List[str] = Field(description="List of diversity enhancement techniques")
-    implementation_notes: str = Field(description="Implementation notes for the techniques")
-    expected_outcome: str = Field(description="Expected outcome from applying diversity techniques")
-
-
-# Map task types to their respective schemas
-TASK_SCHEMAS = {
-    "generate": GenerateResponse,
-    "cold_start": ColdStartResponse,
-    "diversity": DiversityResponse,
-}
-
-
-# ✅ Base Page
-def base(request):
-    return render(request, 'base.html')
-
-
-# ✅ User Registration
-def UserRegisterActions(request):
-    if request.method == 'POST':
-        form = UserRegistrationForm(request.POST)
-        if form.is_valid():
-            form.save()
-            messages.success(request, 'Registration successful.') 
-            return render(request, 'UserRegistration.html')
-        else:
-            messages.error(request, 'Email or Mobile Already Exists')
-    else:
-        form = UserRegistrationForm()
-    return render(request, 'UserRegistration.html', {'form': form})
-
-
-# ✅ User Login
-def UserLoginCheck(request):
-    if request.method == "POST":
-        loginid = request.POST.get('loginid')
-        pswd = request.POST.get('password')
-        try:
-            user = UserRegistrationModel.objects.get(loginid=loginid, password=pswd)
-            if user.status == "activated":
-                request.session['id'] = user.id
-                request.session['loggeduser'] = user.name
-                return redirect('UserHome')
-            else:
-                messages.error(request, 'Your account is not activated.')
-        except UserRegistrationModel.DoesNotExist:
-            messages.error(request, 'Invalid Login ID or Password')
-    return render(request, 'UserLogin.html')
-
-
-# ✅ User Dashboard
-def UserHome(request):
-    return render(request, 'users/UserHome.html')
-
-
-# ✅ Gemini Utility: Ask Gemini with a prompt and structured output
-def call_gemini(prompt, task_type="generate"):
-    try:
-        schema = TASK_SCHEMAS.get(task_type, GenerateResponse)
-        model = "gemini-2.5-flash"
-        interaction = client.interactions.create(
-            model=model,
-            input=prompt,
-            response_format={
-                "type": "json",
-                "mime_type": "application/json",
-                "schema": schema.model_json_schema(),
-            },
-        )
-        # Parse the structured JSON output
-        response_data = schema.model_validate_json(interaction.output_text)
-        return response_data
-    except Exception as e:
-        return {"task_type": task_type, "error": f"❌ Gemini Error: {str(e)}"}
-
-
-# ✅ Generative AI Recommender View (based on GANs, VAEs, Hybrid)
-def genai_recommender_view(request):
-    output = ""
-    task = ""
-    
-    if request.method == 'POST':
-        task = request.POST.get("task_type")
-        input_text = request.POST.get("input_text", "").strip()
-
-        # Select prompt based on task
-        if task == "generate":
-            prompt = f"""
-Act as a Generative AI system for recommendation. Generate synthetic user-item interaction data using GANs or VAEs.
-Context:\n{input_text}
-            """
-        elif task == "cold_start":
-            prompt = f"""
-Explain how Generative AI (GANs/VAEs/Hybrids) can solve the cold-start problem in recommender systems.
-Scenario:\n{input_text}
-            """
-        elif task == "diversity":
-            prompt = f"""
-Suggest how to enhance recommendation diversity using Generative AI (like VAEs or GANs).
-Context:\n{input_text}
-            """
-        elif task == "evaluate":
-            prompt = f"""
-Analyze the following recommender system design and provide suggestions to improve it using Generative AI (e.g., GANs, VAEs, Transformer models):
-\n{input_text}
-            """
-        else:
-            prompt = "Invalid task."
-
-        output = call_gemini(prompt, task_type=task)
-
-    return render(request, 'users/genai_recommender.html', {
-        "output": output,
-        "task": task
+def home(request):
+    """Home page showing system info and login link."""
+    return render(request, 'users/home.html', {
+        'dataset_info': dataset_info,
+        'config_valid': config_valid,
+        'gemini_available': is_gemini_available(),
     })
 
 
-# ✅ Export Gemini Output to PDF
-def export_pdf(request):
+def register(request):
+    """User registration view with password hashing."""
     if request.method == 'POST':
-        pdf_content = request.POST.get("pdf_content", "")
-        
-        # Convert structured output to string for PDF export
-        if pdf_content.startswith('{') and pdf_content.endswith('}'):
-            import json
-            try:
-                data = json.loads(pdf_content)
-                # Format structured data based on task type
-                task_type = data.get('task_type', '')
-                if task_type == 'generate':
-                    pdf_content = f"""SYNTHETIC RECOMMENDATION DATA
-                    
-Task: {task_type}
-Users Generated: {data.get('users_generated', 0)}
-Items Generated: {data.get('items_generated', 0)}
-Interactions Generated: {data.get('interactions_generated', 0)}
-
-{synthetic_data}
-
----
-Generated using Gemini 2.5 Flash"""
-                elif task_type == 'cold_start':
-                    pdf_content = f"""COLD-START PROBLEM SOLUTION
-
-Task: {task_type}
-
-{explanation}
-
-Recommended Strategies:
-{% for strategy in strategies %}
-- {strategy}
-{% endfor %}
-
-Recommended Approach: {recommended_approach}
-
----
-Generated using Gemini 2.5 Flash"""
-                elif task_type == 'diversity':
-                    pdf_content = f"""DIVERSITY ENHANCEMENT TECHNIQUES
-
-Task: {task_type}
-
-Techniques:
-{% for technique in techniques %}
-- {technique}
-{% endfor %}
-
-Implementation Notes: {implementation_notes}
-
-Expected Outcome: {expected_outcome}
-
----
-Generated using Gemini 2.5 Flash"""
-                else:
-                    pdf_content = json.dumps(data, indent=2)
-            except json.JSONDecodeError:
-                pdf_content = pdf_content
+        form = UserRegistrationForm(request.POST)
+        if form.is_valid():
+            user = form.save(commit=False)
+            # Password is already hashed by the form's save method
+            user.status = "waiting"
+            user.save()
+            messages.success(request, 'Registration successful! Please log in.')
+            return redirect('users:login')
         else:
-            pdf_content = pdf_content
+            messages.error(request, 'Please correct the errors below.')
+    else:
+        form = UserRegistrationForm()
+    
+    return render(request, 'users/register.html', {'form': form})
+
+
+def user_login(request):
+    """User login view using Django's authentication system."""
+    if request.method == 'POST':
+        username = request.POST.get('loginid')
+        password = request.POST.get('password')
+        user = authenticate(request, username=username, password=password)
+        if user is not None:
+            login(request, user)
+            messages.success(request, f'Welcome back, {user.name}!')
+            return redirect('users:home')
+        else:
+            messages.error(request, 'Invalid login ID or password.')
+    
+    return render(request, 'users/login.html')
+
+
+def user_logout(request):
+    """User logout view."""
+    logout(request)
+    messages.success(request, 'You have been successfully logged out.')
+    return redirect('users:home')
+
+
+def is_gemini_available() -> bool:
+    """Check if Gemini API is available for reranking."""
+    from recommendation.gemini_reranker import is_available
+    return is_available()
+
+
+def get_recommendations(
+    request, 
+    user_id: int, 
+    method: str = 'hybrid',
+    use_gemini: bool = None
+) -> Dict[str, Any]:
+    """Generate recommendations for a user.
+    
+    Parameters:
+    -----------
+    request : HttpRequest
+        Django request object
+    user_id : int
+        User ID
+    method : str
+        Recommendation method:
+        - 'popularity': Popularity-based
+        - 'collaborative': SVD collaborative filtering
+        - 'content-based': Content-based using movie metadata
+        - 'hybrid': Hybrid collaborative + content-based
+    use_gemini : bool, optional
+        Whether to use Gemini reranking (auto-detect if None)
+    
+    Returns:
+    --------
+    dict: Recommendation results
+    """
+    # Get user's rated items
+    user_interactions = dataset_loader.get_user_interactions(user_id)
+    relevant_items = set(user_interactions) if user_interactions else set()
+    
+    # Determine if Gemini should be used
+    if use_gemini is None:
+        use_gemini = is_gemini_available() and CONFIG['gemini_enabled']
+    
+    # Generate base recommendations based on method
+    if method == 'popularity':
+        # Popularity-based: items with highest global ratings
+        from surprise import Dataset, Reader
+        data = load_ml100k().data
+        trainset = data.build_full_trainset()
+        # Get item popularity (rating count)
+        item_rating_counts = {}
+        for uid, iid, rating, _ in data.raw_ratings:
+            item_rating_counts[iid] = item_rating_counts.get(iid, 0) + 1
+        # Sort by count and return top N
+        sorted_items = sorted(item_rating_counts.items(), key=lambda x: x[1], reverse=True)
+        recommendations = [item_id for item_id, _ in sorted_items[:CONFIG['top_n']]]
         
-        template = get_template("users/pdf.html")
-        html_content = template.render({'content': pdf_content})
-        response = HttpResponse(content_type='application/pdf')
-        response['Content-Disposition'] = 'attachment; filename="genai_output.pdf"'
-        pisa_status = pisa.CreatePDF(html_content, dest=response)
-        if pisa_status.err:
-            return HttpResponse('Error generating PDF', status=500)
+    elif method == 'collaborative':
+        # SVD collaborative filtering
+        try:
+            svd, trainset = train_svd_model(
+                n_factors=CONFIG['svd_n_factors'],
+                n_epochs=CONFIG['svd_n_epochs'],
+            )
+            top_preds = get_top_n_predictions(svd, trainset, n=CONFIG['top_n']*2, user_ids=[user_id])
+            recommendations = [item_id for item_id, _ in top_preds.get(user_id, [])[:CONFIG['top_n']]]
+        except Exception as e:
+            logger.error(f"Collaborative filtering error: {e}")
+            recommendations = []
+    
+    elif method == 'content-based':
+        # Content-based using movie metadata
+        try:
+            sim_matrix, item_ids = compute_content_similarity()
+            # For simplicity, get recommendations based on user's liked items
+            liked_items = relevant_items if relevant_items else [1, 2, 3]
+            all_recs = []
+            for liked_item in liked_items[:3]:
+                item_recs = get_content_based_recommendations(liked_item, sim_matrix, item_ids, n=3)
+                for item_id, score in item_recs:
+                    if item_id not in [r for r in recommendations]:
+                        recommendations.append(item_id)
+            # Limit to top N
+            recommendations = recommendations[:CONFIG['top_n']] if 'recommendations' in dir() else []
+        except Exception as e:
+            logger.error(f"Content-based error: {e}")
+            recommendations = []
+    
+    elif method == 'hybrid':
+        # Hybrid collaborative + content-based
+        try:
+            hybrid_system = train_hybrid_system(
+                alpha=CONFIG['hybrid_alpha'],
+                n_factors=CONFIG['svd_n_factors'],
+                n_epochs=CONFIG['svd_n_epochs'],
+            )
+            recs = hybrid_recommendations(
+                user_id=user_id,
+                sim_matrix=hybrid_system['sim_matrix'],
+                alpha=CONFIG['hybrid_alpha'],
+                n=CONFIG['top_n'],
+            )
+            recommendations = [item_id for item_id, _ in recs]
+        except Exception as e:
+            logger.error(f"Hybrid filtering error: {e}")
+            # Fallback to collaborative
+            try:
+                svd, trainset = train_svd_model(
+                    n_factors=CONFIG['svd_n_factors'],
+                    n_epochs=CONFIG['svd_n_epochs'],
+                )
+                top_preds = get_top_n_predictions(svd, None, n=CONFIG['top_n'], user_ids=[user_id])
+                recommendations = [item_id for item_id, _ in top_preds.get(user_id, [])[:CONFIG['top_n']]]
+            except Exception as e2:
+                logger.error(f"Fallback collaborative error: {e2}")
+                recommendations = []
+    
+    # Gemini reranking (optional layer)
+    if use_gemini and recommendations and GEMINI_AVAILABLE:
+        try:
+            # Get original scores for candidates (use 1.0 as default since we only have item IDs)
+            candidate_scores = [1.0] * len(recommendations)
+            candidate_ids = recommendations[:]
+            
+            # Get known item IDs from dataset
+            known_ids = list(range(1, 1683))  # ML-100K has 1682 items
+            
+            reresult = rerank_candidates(
+                candidate_ids=candidate_ids,
+                scores=candidate_scores,
+                known_item_ids=known_ids,
+            )
+            
+            if reresult.success:
+                recommendations = reresult.reranked_ranking[:CONFIG['top_n']]
+            else:
+                # Fallback to original
+                recommendations = candidate_ids[:CONFIG['top_n']]
+        except Exception as e:
+            logger.error(f"Gemini reranking error: {e}")
+            # Fallback to original rankings
+            recommendations = candidate_ids[:CONFIG['top_n']]
+    
+    return {
+        'user_id': user_id,
+        'recommendations': recommendations,
+        'method': method,
+        'gemini_used': use_gemini and GEMINI_AVAILABLE,
+        'relevant_items': list(relevant_items),
+        'dataset_info': dataset_info,
+        'config_valid': config_valid,
+    }
+
+
+@login_required
+def recommend(request):
+    """Django view for generating recommendations."""
+    if request.method == 'POST':
+        user_id = request.user.id
+        method = request.POST.get('method', 'hybrid')
+        use_gemini = request.POST.get('use_gemini') == 'on'
+        
+        result = get_recommendations(request, user_id, method, use_gemini)
+        
+        return render(request, 'users/results.html', {
+            'result': result,
+            'methods': ['popularity', 'collaborative', 'content-based', 'hybrid'],
+            'gemini_available': is_gemini_available(),
+        })
+    
+    # GET request: show recommendation form
+    return render(request, 'users/recommend_form.html', {
+        'methods': ['popularity', 'collaborative', 'content-based', 'hybrid'],
+        'gemini_available': is_gemini_available(),
+        'current_method': request.GET.get('method', 'hybrid'),
+    })
+
+
+@login_required
+def export_pdf(request):
+    """PDF export of recommendations."""
+    if request.method == 'POST':
+        user_id = request.user.id
+        method = request.POST.get('method', 'hybrid')
+        
+        result = get_recommendations(request, user_id, method)
+        
+        # Simple PDF text generation
+        lines = [
+            f"Movie Recommendation System Report",
+            f"User: {request.user.name}",
+            f"Method: {result['method']}",
+            f"Gemini reranking: {'Yes' if result['gemini_used'] else 'No'}",
+            "",
+            "Top Recommendations:",
+        ]
+        
+        for i, item_id in enumerate(result['recommendations'][:10], 1):
+            title = get_item_title(item_id) if 'get_item_title' in dir() else f"Movie {item_id}"
+            lines.append(f"{i}. Item {item_id}: {title}")
+        
+        lines.append("")
+        lines.append(f"Relevant items: {', '.join(map(str, result['relevant_items'][:5]))}")
+        lines.append(
+            f"Dataset: {CONFIG['dataset_name']} ({CONFIG['dataset_license']})"
+        )
+        
+        response = HttpResponse(content_type='text/plain')
+        response['Content-Disposition'] = f'attachment; filename="recommendations_{user_id}.txt"'
+        response.content = '\n'.join(lines)
         return response
+    
+    return redirect('users:recommend')
+
+
+# Module-level helpers
+def get_item_title(item_id: int) -> str:
+    """Get movie title from u.item file."""
+    from recommendation.content_based import get_item_title as _get_title
+    return _get_title(item_id)
+
+
+# Module-level dataset info
+def get_dataset_info() -> dict:
+    """Get dataset metadata."""
+    from recommendation.data_loader import get_dataset_info as _get_info
+    return _get_info()
+
+
+# Module-level config validation
+def is_config_valid() -> bool:
+    """Check if configuration is valid."""
+    return config_valid
