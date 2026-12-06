@@ -1,0 +1,320 @@
+<script>
+(function () {
+    "use strict";
+
+    var payloadEl = document.getElementById("research-chart-data");
+    if (!payloadEl) return;
+
+    var data;
+    try {
+        data = JSON.parse(payloadEl.textContent);
+    } catch (err) {
+        return;
+    }
+
+    if (!data || !data.available) return;
+
+    var SVG_NS = "http://www.w3.org/2000/svg";
+    var METHOD_COLORS = {
+        M1: "#64748b",
+        M2: "#0284c7",
+        M3: "#d97706",
+        M4: "#0f766e",
+        M5: "#b91c1c",
+        M6: "#3730a3"
+    };
+
+    function el(tag, attrs, textContent) {
+        var node = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+            Object.keys(attrs).forEach(function (k) {
+                node.setAttribute(k, String(attrs[k]));
+            });
+        }
+        if (textContent !== undefined && textContent !== null) {
+            node.textContent = String(textContent);
+        }
+        return node;
+    }
+
+    function fmtVal(val, decimals) {
+        if (val === null || val === undefined || isNaN(Number(val))) return "—";
+        return Number(val).toFixed(decimals === undefined ? 4 : decimals);
+    }
+
+    // Horizontal bar chart with optional 95% CI whiskers + pending M6 slot
+    function renderBarChart(containerId, metricKey, options) {
+        var container = document.getElementById(containerId);
+        if (!container) return;
+        container.innerHTML = "";
+
+        var rows = data.summary_metrics || [];
+        var cis = data.confidence_intervals || {};
+        var decimals = (options && options.decimals !== undefined) ? options.decimals : 4;
+        var suffix = (options && options.suffix) || "";
+        var includePendingM6 = Boolean(data.gemini_pending);
+
+        var items = rows.map(function (r) {
+            var code = r.method_code;
+            var val = r[metricKey];
+            var ci = (cis[code] && cis[code][metricKey]) ? cis[code][metricKey] : null;
+            return {
+                code: code,
+                label: r.method_name || code,
+                val: (val === null || val === undefined) ? null : Number(val),
+                ciLow: ci ? Number(ci.ci_low) : null,
+                ciHigh: ci ? Number(ci.ci_high) : null,
+                pending: false
+            };
+        });
+
+        if (includePendingM6 && !items.some(function (i) { return i.code === "M6"; })) {
+            items.push({
+                code: "M6",
+                label: "M6: Hybrid+Gemini",
+                val: null,
+                ciLow: null,
+                ciHigh: null,
+                pending: true
+            });
+        }
+
+        var numericVals = [];
+        items.forEach(function (i) {
+            if (i.val !== null) numericVals.push(i.val);
+            if (i.ciHigh !== null) numericVals.push(i.ciHigh);
+        });
+        var maxVal = numericVals.length ? Math.max.apply(null, numericVals) : 1;
+        if (maxVal <= 0) maxVal = 1;
+        maxVal = maxVal * 1.15;
+
+        var width = 680;
+        var rowH = 44;
+        var padLeft = 148;
+        var padRight = 95;
+        var padTop = 18;
+        var padBottom = 30;
+        var height = padTop + padBottom + items.length * rowH;
+        var plotW = width - padLeft - padRight;
+
+        var svg = el("svg", { viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": options.ariaLabel || metricKey });
+
+        // Vertical gridlines
+        for (var g = 0; g <= 4; g++) {
+            var gx = padLeft + (plotW * g / 4);
+            var gVal = maxVal * (g / 4);
+            svg.appendChild(el("line", {
+                x1: gx, y1: padTop, x2: gx, y2: height - padBottom,
+                stroke: "#e5e0d5", "stroke-dasharray": g === 0 ? "" : "3,3"
+            }));
+            svg.appendChild(el("text", {
+                x: gx, y: height - 8,
+                "text-anchor": "middle",
+                fill: "#6b7280",
+                "font-size": "11",
+                "font-family": "SF Mono, Menlo, monospace"
+            }, fmtVal(gVal, decimals > 2 ? 3 : decimals) + suffix));
+        }
+
+        items.forEach(function (item, idx) {
+            var yMid = padTop + idx * rowH + rowH / 2;
+            var barH = 22;
+            var barY = yMid - barH / 2;
+            var color = METHOD_COLORS[item.code] || "#374151";
+
+            svg.appendChild(el("text", {
+                x: padLeft - 10, y: yMid + 4,
+                "text-anchor": "end",
+                fill: "#14171a",
+                "font-size": "12",
+                "font-weight": "600"
+            }, item.label));
+
+            if (item.pending || item.val === null) {
+                svg.appendChild(el("rect", {
+                    x: padLeft, y: barY, width: Math.max(plotW * 0.45, 160), height: barH,
+                    rx: 4, fill: "#fffbeb", stroke: "#b45309", "stroke-dasharray": "4,3"
+                }));
+                svg.appendChild(el("text", {
+                    x: padLeft + 10, y: yMid + 4,
+                    fill: "#92400e",
+                    "font-size": "11",
+                    "font-weight": "600"
+                }, item.pending ? "Experiment pending" : "N/A"));
+                return;
+            }
+
+            var barW = Math.max(2, (item.val / maxVal) * plotW);
+            svg.appendChild(el("rect", {
+                x: padLeft, y: barY, width: barW, height: barH,
+                rx: 4, fill: color, opacity: "0.9"
+            }));
+
+            // 95% Bootstrap CI whisker if available
+            if (item.ciLow !== null && item.ciHigh !== null) {
+                var xLow = padLeft + (item.ciLow / maxVal) * plotW;
+                var xHigh = padLeft + (item.ciHigh / maxVal) * plotW;
+                svg.appendChild(el("line", {
+                    x1: xLow, y1: yMid, x2: xHigh, y2: yMid,
+                    stroke: "#14171a", "stroke-width": "1.6"
+                }));
+                svg.appendChild(el("line", {
+                    x1: xLow, y1: yMid - 4, x2: xLow, y2: yMid + 4,
+                    stroke: "#14171a", "stroke-width": "1.6"
+                }));
+                svg.appendChild(el("line", {
+                    x1: xHigh, y1: yMid - 4, x2: xHigh, y2: yMid + 4,
+                    stroke: "#14171a", "stroke-width": "1.6"
+                }));
+            }
+
+            var labelX = (item.ciHigh !== null ? padLeft + (item.ciHigh / maxVal) * plotW : padLeft + barW) + 8;
+            svg.appendChild(el("text", {
+                x: Math.min(labelX, width - 5), y: yMid + 4,
+                fill: "#14171a",
+                "font-size": "11.5",
+                "font-weight": "600",
+                "font-family": "SF Mono, Menlo, monospace"
+            }, fmtVal(item.val, decimals) + suffix));
+        });
+
+        container.appendChild(svg);
+    }
+
+    // Cold-start multi-line chart across k_obs (0, 1, 3, 5)
+    function renderColdStartChart(metricKey) {
+        var container = document.getElementById("chart-cold-start");
+        if (!container) return;
+        container.innerHTML = "";
+
+        var rows = data.cold_start || [];
+        if (!rows.length) {
+            container.innerHTML = '<div class="pending-state">Experiment pending. No cold-start records found.</div>';
+            return;
+        }
+
+        var kValues = [];
+        var methods = [];
+        rows.forEach(function (r) {
+            if (kValues.indexOf(r.k_obs) === -1) kValues.push(r.k_obs);
+            if (methods.indexOf(r.method) === -1) methods.push(r.method);
+        });
+        kValues.sort(function (a, b) { return a - b; });
+
+        var vals = rows.map(function (r) { return Number(r[metricKey] || 0); });
+        var maxVal = Math.max.apply(null, vals);
+        if (maxVal <= 0) maxVal = 0.1;
+        maxVal = maxVal * 1.15;
+
+        var width = 760;
+        var height = 310;
+        var padLeft = 64;
+        var padRight = 155;
+        var padTop = 24;
+        var padBottom = 42;
+        var plotW = width - padLeft - padRight;
+        var plotH = height - padTop - padBottom;
+
+        var svg = el("svg", { viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Cold-start curve for " + metricKey });
+
+        for (var g = 0; g <= 4; g++) {
+            var y = padTop + plotH - (plotH * g / 4);
+            var yVal = maxVal * (g / 4);
+            svg.appendChild(el("line", {
+                x1: padLeft, y1: y, x2: padLeft + plotW, y2: y,
+                stroke: "#e5e0d5", "stroke-dasharray": g === 0 ? "" : "3,3"
+            }));
+            svg.appendChild(el("text", {
+                x: padLeft - 8, y: y + 4,
+                "text-anchor": "end", fill: "#6b7280", "font-size": "11", "font-family": "SF Mono, Menlo, monospace"
+            }, fmtVal(yVal, metricKey.indexOf("coverage") !== -1 ? 1 : 3)));
+        }
+
+        function xForIdx(idx) {
+            if (kValues.length === 1) return padLeft + plotW / 2;
+            return padLeft + (plotW * idx) / (kValues.length - 1);
+        }
+
+        kValues.forEach(function (k, idx) {
+            var x = xForIdx(idx);
+            svg.appendChild(el("text", {
+                x: x, y: height - 12,
+                "text-anchor": "middle", fill: "#14171a", "font-size": "12", "font-weight": "600"
+            }, "k = " + k));
+        });
+
+        methods.forEach(function (mName, mIdx) {
+            var code = mName.split(":")[0].trim();
+            var color = METHOD_COLORS[code] || "#374151";
+            var pts = [];
+            kValues.forEach(function (k, idx) {
+                var found = rows.find(function (r) { return r.method === mName && r.k_obs === k; });
+                if (found && found[metricKey] !== null && found[metricKey] !== undefined) {
+                    var x = xForIdx(idx);
+                    var y = padTop + plotH - (Number(found[metricKey]) / maxVal) * plotH;
+                    pts.push({ x: x, y: y, val: Number(found[metricKey]) });
+                }
+            });
+
+            if (pts.length > 1) {
+                var d = pts.map(function (p, i) { return (i === 0 ? "M" : "L") + p.x.toFixed(1) + "," + p.y.toFixed(1); }).join(" ");
+                svg.appendChild(el("path", {
+                    d: d, fill: "none", stroke: color, "stroke-width": "2.4"
+                }));
+            }
+            pts.forEach(function (p) {
+                svg.appendChild(el("circle", {
+                    cx: p.x, cy: p.y, r: "4.2", fill: color, stroke: "#ffffff", "stroke-width": "1.5"
+                }));
+            });
+
+            // Legend on right
+            var ly = padTop + 14 + mIdx * 22;
+            var lx = padLeft + plotW + 18;
+            svg.appendChild(el("line", { x1: lx, y1: ly, x2: lx + 18, y2: ly, stroke: color, "stroke-width": "2.8" }));
+            svg.appendChild(el("circle", { cx: lx + 9, cy: ly, r: "3.2", fill: color }));
+            svg.appendChild(el("text", { x: lx + 25, y: ly + 4, fill: "#14171a", "font-size": "11.5", "font-weight": "600" }, mName));
+        });
+
+        container.appendChild(svg);
+    }
+
+    function wireTabs(groupSelector, defaultKey, onSelect) {
+        var buttons = document.querySelectorAll(groupSelector);
+        buttons.forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                buttons.forEach(function (b) { b.classList.remove("is-active"); });
+                btn.classList.add("is-active");
+                onSelect(btn.getAttribute("data-metric"));
+            });
+        });
+        onSelect(defaultKey);
+    }
+
+    wireTabs("[data-acc-tab]", "ndcg@10", function (metric) {
+        renderBarChart("chart-accuracy", metric, { decimals: 4, ariaLabel: "Accuracy comparison " + metric });
+    });
+
+    wireTabs("[data-div-tab]", "ild@10", function (metric) {
+        var isPct = metric.indexOf("pct") !== -1;
+        var decimals = metric === "popularity_bias@10" ? 1 : (isPct ? 2 : 3);
+        renderBarChart("chart-diversity", metric, {
+            decimals: decimals,
+            suffix: isPct ? "%" : "",
+            ariaLabel: "Diversity and novelty comparison " + metric
+        });
+    });
+
+    wireTabs("[data-cs-tab]", "ndcg@10", function (metric) {
+        renderColdStartChart(metric);
+    });
+
+    wireTabs("[data-lat-tab]", "latency_mean_ms", function (metric) {
+        renderBarChart("chart-latency", metric, {
+            decimals: 3,
+            suffix: " ms",
+            ariaLabel: "Inference latency comparison " + metric
+        });
+    });
+})();
+</script>

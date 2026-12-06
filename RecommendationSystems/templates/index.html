@@ -1,4 +1,196 @@
 {% extends 'base.html' %}
+
+{% block title %}MovieRec Lab — Reproducible Hybrid &amp; LLM Movie Recommender{% endblock %}
+
+{% block hero %}
+<section style="background:var(--surface); border-bottom:1px solid var(--border); padding:3.25rem 1.5rem 2.75rem;">
+    <div style="max-width:1280px; margin:0 auto; display:grid; grid-template-columns:minmax(0, 1.35fr) minmax(0, 0.9fr); gap:2rem; align-items:center;" class="landing-hero-grid">
+        <div>
+            <div class="section-eyebrow">MovieLens 100K · Recommender Systems Research Workbench</div>
+            <h1 style="font-size:clamp(2rem, 3.8vw, 3rem); line-height:1.1; margin-bottom:1rem;">
+                Transparent Movie Recommendations, Grounded in Real Evaluation.
+            </h1>
+            <p class="lead" style="margin-bottom:1.65rem;">
+                An interactive recommendation platform and reproducible benchmark suite comparing Popularity, Surprise SVD, 19-Genre Content Filtering, Weighted Hybrid Fusion, MMR Diversity Reranking, and optional Gemini LLM Reranking under strict chronological evaluation.
+            </p>
+            <div style="display:flex; gap:0.75rem; flex-wrap:wrap;">
+                {% if request.user.is_authenticated and not request.user.is_staff %}
+                    <a href="{% url 'genai_recommender' %}" class="btn btn-primary">Open Recommender</a>
+                    <a href="{% url 'movie_catalog' %}" class="btn btn-secondary">Search &amp; Rate Movies</a>
+                {% else %}
+                    <a href="{% url 'register' %}" class="btn btn-primary">Create Account</a>
+                    <a href="{% url 'UserLogin' %}" class="btn btn-secondary">Sign In</a>
+                {% endif %}
+                <a href="{% url 'research_dashboard' %}" class="btn btn-dark">Research Evaluation</a>
+            </div>
+        </div>
+
+        <div class="card-subtle" style="background:var(--bg);">
+            <div class="section-eyebrow" style="margin-bottom:0.6rem;">Verified Dataset &amp; Split Protocol</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.85rem;">
+                <div>
+                    <div class="kpi-label">Catalog Scope</div>
+                    <div class="kpi-value" style="font-size:1.35rem;">{{ research.dataset_info.users }} / {{ research.dataset_info.items }}</div>
+                    <div class="kpi-note">Users / Movies (ML-100K)</div>
+                </div>
+                <div>
+                    <div class="kpi-label">Total Interactions</div>
+                    <div class="kpi-value" style="font-size:1.35rem;">{{ research.dataset_info.ratings }}</div>
+                    <div class="kpi-note">Scale 1–5 · Positives &ge; 4</div>
+                </div>
+                <div>
+                    <div class="kpi-label">Chronological Split</div>
+                    <div class="kpi-value" style="font-size:1.35rem;">70 / 15 / 15</div>
+                    <div class="kpi-note">
+                        {% if research.config.split_statistics %}
+                            {{ research.config.split_statistics.splits.train.n_ratings }} / {{ research.config.split_statistics.splits.val.n_ratings }} / {{ research.config.split_statistics.splits.test.n_ratings }} · 0 overlap
+                        {% else %}
+                            Per-user timestamp split
+                        {% endif %}
+                    </div>
+                </div>
+                <div>
+                    <div class="kpi-label">Gemini Reranker</div>
+                    <div class="kpi-value" style="font-size:1.1rem; padding-top:0.25rem;">
+                        {% if gemini_available %}Configured{% else %}Fallback Ready{% endif %}
+                    </div>
+                    <div class="kpi-note">
+                        {% if research.gemini_pending %}Offline benchmark: Pending{% else %}Offline benchmark: Logged{% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+<style>
+    @media (max-width: 900px) {
+        .landing-hero-grid { grid-template-columns: 1fr !important; }
+    }
+</style>
+{% endblock %}
+
 {% block content %}
-                           
+<section style="margin-bottom:2.75rem;">
+    <div class="section-header">
+        <div>
+            <div class="section-eyebrow">Architecture</div>
+            <h2>Six Evaluated Recommendation Pipelines</h2>
+        </div>
+        <a href="{% url 'methodology' %}" class="btn btn-secondary btn-sm">Read Full Methodology</a>
+    </div>
+
+    <div class="grid-3">
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge">M1</span>
+                <span class="mono" style="font-size:0.75rem; color:var(--ink-subtle);">Baseline</span>
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">Popularity Baseline</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Ranks unseen items by training-split rating frequency; serves as deterministic fallback for zero-history cold-start users.</p>
+        </article>
+
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge">M2</span>
+                <span class="mono" style="font-size:0.75rem; color:var(--ink-subtle);">Surprise SVD</span>
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">Collaborative Filtering</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Latent-factor matrix factorization (50 factors, 20 epochs, reg 0.02), extended to web users via ridge fold-in inference.</p>
+        </article>
+
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge">M3</span>
+                <span class="mono" style="font-size:0.75rem; color:var(--ink-subtle);">19 Genres</span>
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">Content-Based Filtering</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Cosine similarity between item multi-hot genre vectors and normalized user profiles built from positive (&ge;4) ratings or genre picks.</p>
+        </article>
+
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge badge-teal">M4</span>
+                <span class="mono" style="font-size:0.75rem; color:var(--ink-subtle);">alpha = 0.75</span>
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">SVD + Content Hybrid</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Min-max normalized linear fusion weighting collaborative filtering and genre similarity, tuned exclusively on validation data.</p>
+        </article>
+
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge badge-teal">M5</span>
+                <span class="mono" style="font-size:0.75rem; color:var(--ink-subtle);">lambda = 0.30</span>
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">Hybrid + MMR Reranking</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Maximum Marginal Relevance greedy selection balancing hybrid relevance against pairwise genre redundancy for higher ILD@10.</p>
+        </article>
+
+        <article class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span class="badge badge-indigo">M6</span>
+                {% if research.gemini_pending %}
+                    <span class="badge badge-amber">Experiment pending</span>
+                {% else %}
+                    <span class="badge badge-green">Evaluated</span>
+                {% endif %}
+            </div>
+            <h3 style="font-size:1.1rem; margin-bottom:0.35rem;">Hybrid + Gemini Reranking</h3>
+            <p style="font-size:0.88rem; color:var(--ink-muted);">Structured JSON reranking via Google GenAI over hybrid candidates with schema validation, caching, and deterministic hybrid fallback.</p>
+        </article>
+    </div>
+</section>
+
+<section>
+    <div class="section-header">
+        <div>
+            <div class="section-eyebrow">Saved Benchmark Snapshot</div>
+            <h2>Offline Evaluation Overview</h2>
+        </div>
+        <a href="{% url 'research_dashboard' %}" class="btn btn-dark btn-sm">Open Interactive Charts</a>
+    </div>
+
+    {% if research.available and research.summary_metrics %}
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Method</th>
+                        <th>Users</th>
+                        <th>NDCG@10</th>
+                        <th>Precision@10</th>
+                        <th>Hit Rate@10</th>
+                        <th>ILD@10 (Diversity)</th>
+                        <th>Novelty@10</th>
+                        <th>Mean Latency (ms)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in research.summary_metrics %}
+                    <tr>
+                        <td><strong>{{ row.method_name }}</strong></td>
+                        <td class="mono">{{ row.n_users }}</td>
+                        <td class="mono">{{ row.ndcg_10|floatformat:4 }}</td>
+                        <td class="mono">{{ row.precision_10|floatformat:4 }}</td>
+                        <td class="mono">{{ row.hit_rate_10|floatformat:4 }}</td>
+                        <td class="mono">{{ row.ild_10|floatformat:4 }}</td>
+                        <td class="mono">{{ row.novelty_10|floatformat:3 }}</td>
+                        <td class="mono">{{ row.latency_mean_ms|floatformat:3 }}</td>
+                    </tr>
+                    {% endfor %}
+                    {% if research.gemini_pending %}
+                    <tr style="background:var(--amber-soft);">
+                        <td><strong>M6: Hybrid+Gemini</strong></td>
+                        <td colspan="7" style="color:#92400e;">
+                            <strong>Experiment pending.</strong>
+                            {% if research.gemini_reason %}({{ research.gemini_reason }}){% endif %}
+                        </td>
+                    </tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <div class="pending-state">Experiment pending. Run <code>experiments/benchmark.py</code> to generate saved evaluation artifacts.</div>
+    {% endif %}
+</section>
 {% endblock %}

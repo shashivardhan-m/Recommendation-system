@@ -1,0 +1,82 @@
+<script>
+(function () {
+    "use strict";
+
+    // Mobile navigation toggle
+    var navToggle = document.getElementById("nav-toggle");
+    var navMenu = document.getElementById("nav-menu");
+    if (navToggle && navMenu) {
+        navToggle.addEventListener("click", function () {
+            var expanded = navToggle.getAttribute("aria-expanded") === "true";
+            navToggle.setAttribute("aria-expanded", String(!expanded));
+            navMenu.classList.toggle("is-open", !expanded);
+        });
+    }
+
+    // Loading state indicator on forms marked with [data-loading-form]
+    var overlay = document.getElementById("global-loading-overlay");
+    var overlayText = document.getElementById("loading-overlay-text");
+    document.querySelectorAll("form[data-loading-form]").forEach(function (form) {
+        form.addEventListener("submit", function () {
+            if (typeof form.checkValidity === "function" && !form.checkValidity()) {
+                return;
+            }
+            var msg = form.getAttribute("data-loading-message") || "Processing your request...";
+            if (overlay && overlayText) {
+                overlayText.textContent = msg;
+                overlay.classList.add("is-active");
+            }
+            var submitBtn = form.querySelector('button[type="submit"]');
+            if (submitBtn) {
+                submitBtn.setAttribute("aria-busy", "true");
+            }
+        });
+    });
+
+    // Recommender parameter visibility helpers (mode -> demo_user_id, method -> alpha/mmr)
+    var modeSelect = document.getElementById("id_mode");
+    var demoFieldWrap = document.getElementById("wrap_demo_user_id");
+    var demoInput = document.getElementById("id_demo_user_id");
+    var methodSelect = document.getElementById("id_method");
+    var alphaWrap = document.getElementById("wrap_alpha");
+    var mmrWrap = document.getElementById("wrap_mmr_lambda");
+
+    function syncRecommenderControls() {
+        if (modeSelect && demoFieldWrap) {
+            var isDemo = modeSelect.value === "benchmark_demo";
+            demoFieldWrap.style.display = isDemo ? "block" : "none";
+            if (demoInput) {
+                demoInput.required = isDemo;
+            }
+        }
+        if (methodSelect) {
+            var m = methodSelect.value;
+            if (alphaWrap) {
+                alphaWrap.style.display = (m === "hybrid" || m === "mmr" || m === "gemini") ? "block" : "none";
+            }
+            if (mmrWrap) {
+                mmrWrap.style.display = (m === "mmr") ? "block" : "none";
+            }
+        }
+    }
+
+    if (modeSelect || methodSelect) {
+        syncRecommenderControls();
+        if (modeSelect) modeSelect.addEventListener("change", syncRecommenderControls);
+        if (methodSelect) methodSelect.addEventListener("change", syncRecommenderControls);
+    }
+
+    // Method quick-select cards on recommender workspace
+    document.querySelectorAll("[data-select-method]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            if (!methodSelect) return;
+            methodSelect.value = btn.getAttribute("data-select-method");
+            syncRecommenderControls();
+            document.querySelectorAll("[data-select-method]").forEach(function (b) {
+                b.classList.remove("is-selected");
+            });
+            btn.classList.add("is-selected");
+        });
+    });
+})();
+</script>

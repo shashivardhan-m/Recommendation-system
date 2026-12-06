@@ -1,0 +1,102 @@
+{% extends 'base.html' %}
+{% block title %}Methodology &amp; Limitations — MovieRec Lab{% endblock %}
+
+{% block content %}
+<div class="section-header">
+    <div>
+        <div class="section-eyebrow">Reproducible Research Protocol</div>
+        <h1 class="page-title">Methodology &amp; Documented Limitations</h1>
+        <p class="lead">Complete specification of dataset verification, chronological splitting, leakage prevention, hyperparameter tuning, statistical testing, and system boundaries.</p>
+    </div>
+    <a href="{% url 'research_dashboard' %}" class="btn btn-dark btn-sm">View Saved Evaluation Results</a>
+</div>
+
+<div class="grid-2" style="margin-bottom:1.5rem;">
+    <section class="card">
+        <div class="section-eyebrow">1. Verified Dataset &amp; Attribution</div>
+        <h2 style="font-size:1.3rem; margin-bottom:0.65rem;">MovieLens 100K Dataset</h2>
+        <ul style="padding-left:1.15rem; display:flex; flex-direction:column; gap:0.45rem; font-size:0.9rem; color:var(--ink-muted);">
+            <li><strong>Cohort Size:</strong> {{ research.dataset_info.users }} users, {{ research.dataset_info.items }} movies, {{ research.dataset_info.ratings }} timestamped ratings (1–5 scale).</li>
+            <li><strong>Item Metadata:</strong> Movie ID, title, release year/date, and all 19 binary MovieLens genre indicators parsed deterministically from <span class="mono">u.item</span>.</li>
+            <li><strong>Positive Relevance Definition:</strong> Ratings <span class="mono">&ge; 4.0</span> define relevant positive ground-truth items for ranking metrics (Precision@K, Recall@K, NDCG@K, MAP@10, MRR@10, Hit Rate@K).</li>
+            <li><strong>Attribution:</strong> {{ research.dataset_info.citation|default:"GroupLens Research MovieLens 100K dataset" }} ({{ research.dataset_info.license }}).</li>
+        </ul>
+    </section>
+
+    <section class="card">
+        <div class="section-eyebrow">2. Leakage-Free Chronological Splitting</div>
+        <h2 style="font-size:1.3rem; margin-bottom:0.65rem;">70% Train / 15% Val / 15% Test</h2>
+        {% if research.config.split_statistics %}
+            <ul style="padding-left:1.15rem; display:flex; flex-direction:column; gap:0.45rem; font-size:0.9rem; color:var(--ink-muted);">
+                <li><strong>Train Split:</strong> <span class="mono">{{ research.config.split_statistics.splits.train.n_ratings }}</span> interactions ({{ research.config.split_statistics.actual_ratios.train }}) used exclusively to train SVD, popularity counts, and training item stats.</li>
+                <li><strong>Validation Split:</strong> <span class="mono">{{ research.config.split_statistics.splits.val.n_ratings }}</span> interactions used solely for SVD, hybrid <span class="mono">alpha</span>, and MMR <span class="mono">lambda</span> selection.</li>
+                <li><strong>Test Split:</strong> <span class="mono">{{ research.config.split_statistics.splits.test.n_ratings }}</span> held-out future interactions isolated until final evaluation.</li>
+                <li><strong>Overlap Verification:</strong> Train/Val overlap = <span class="mono">{{ research.config.split_statistics.overlap_checks.train_val_overlap }}</span>, Train/Test = <span class="mono">{{ research.config.split_statistics.overlap_checks.train_test_overlap }}</span>, Val/Test = <span class="mono">{{ research.config.split_statistics.overlap_checks.val_test_overlap }}</span>.</li>
+                <li><strong>Test Eligibility:</strong> Out of <span class="mono">{{ research.config.cohort.total_test_users }}</span> users, <span class="mono">{{ research.config.cohort.evaluated_users }}</span> have &ge;1 positive (&ge;4) test item; <span class="mono">{{ research.config.cohort.zero_relevant_test_users }}</span> users with zero positive test items are excluded symmetrically across all methods.</li>
+            </ul>
+        {% else %}
+            <p class="pending-state">Experiment pending. Run benchmark to inspect exact split verification counts.</p>
+        {% endif %}
+    </section>
+</div>
+
+<div class="grid-2" style="margin-bottom:1.5rem;">
+    <section class="card">
+        <div class="section-eyebrow">3. Validation Hyperparameter Search</div>
+        <h2 style="font-size:1.3rem; margin-bottom:0.75rem;">Tuned Configurations (Frozen Prior to Test)</h2>
+        {% if research.config.validation_tuning %}
+            <div class="table-wrap" style="margin-bottom:0.85rem;">
+                <table class="data-table">
+                    <thead>
+                        <tr><th>Hybrid Alpha</th><th>Val NDCG@10</th><th>Val Precision@10</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for trial in research.config.validation_tuning.alpha_trials %}
+                        <tr {% if trial.alpha == research.config.validation_tuning.best_hybrid_alpha %}style="background:var(--teal-soft); font-weight:600;"{% endif %}>
+                            <td class="mono">{{ trial.alpha }}</td>
+                            <td class="mono">{{ trial.ndcg_10|floatformat:4 }}</td>
+                            <td class="mono">{{ trial.precision_10|floatformat:4 }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p style="font-size:0.86rem; color:var(--ink-muted);">
+                Best frozen parameters: SVD (<span class="mono">n_factors={{ research.config.validation_tuning.best_svd_params.n_factors }}, n_epochs={{ research.config.validation_tuning.best_svd_params.n_epochs }}, reg_all={{ research.config.validation_tuning.best_svd_params.reg_all }}</span>), Hybrid <span class="mono">alpha={{ research.config.validation_tuning.best_hybrid_alpha }}</span>, MMR <span class="mono">lambda={{ research.config.validation_tuning.best_mmr_lambda }}</span>.
+            </p>
+        {% else %}
+            <p class="pending-state">Experiment pending. Validation tuning summary not yet generated.</p>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="section-eyebrow">4. Gemini Safeguards &amp; Web User Isolation</div>
+        <h2 style="font-size:1.3rem; margin-bottom:0.65rem;">Security &amp; Provenance Architecture</h2>
+        <ul style="padding-left:1.15rem; display:flex; flex-direction:column; gap:0.45rem; font-size:0.9rem; color:var(--ink-muted);">
+            <li><strong>Real User vs. Benchmark Separation:</strong> Django web user primary keys (<span class="mono">auth_user.id</span>) never collide with MovieLens benchmark IDs (<span class="mono">1–943</span>). Real web users score SVD via ridge fold-in inference over <span class="mono">UserMovieRating</span>, while Benchmark Demo Mode explicitly validates <span class="mono">user_source="movielens"</span>.</li>
+            <li><strong>Zero Future Leakage in Prompts:</strong> Gemini prompts receive only training-split positively rated history, explicitly guarded against validation/test item assertions.</li>
+            <li><strong>Strict Output Validation:</strong> Gemini responses require structured JSON containing exact permutations of candidate IDs — duplicates, omissions, or hallucinated IDs trigger bounded retry or deterministic hybrid fallback.</li>
+            <li><strong>Prompt-Injection Defense:</strong> Movie titles and user text are wrapped in untrusted JSON data blocks with explicit system instructions ignoring embedded directives.</li>
+        </ul>
+    </section>
+</div>
+
+<section class="card" style="border-left:4px solid var(--accent);">
+    <div class="section-eyebrow">5. Honest Limitations &amp; Open Work</div>
+    <h2 style="font-size:1.3rem; margin-bottom:0.75rem;">Known Scope Constraints</h2>
+    <div class="grid-3" style="gap:1rem;">
+        <div>
+            <h3 style="font-size:1rem; margin-bottom:0.35rem;">Sparse Content Signals</h3>
+            <p style="font-size:0.86rem; color:var(--ink-muted);">MovieLens 100K includes only title, release date, and 19 binary genres—no plot synopses, directors, or cast embeddings. Consequently, standalone Content-Based filtering (M3) underperforms collaborative and hybrid methods.</p>
+        </div>
+        <div>
+            <h3 style="font-size:1rem; margin-bottom:0.35rem;">Pending Live LLM Benchmark</h3>
+            <p style="font-size:0.86rem; color:var(--ink-muted);">Offline M6 (Gemini Reranking) evaluation requires a valid funded <span class="mono">GOOGLE_API_KEY</span>. Until executed, M6 status stays <em>Experiment pending</em> on the research dashboard.</p>
+        </div>
+        <div>
+            <h3 style="font-size:1rem; margin-bottom:0.35rem;">Single Historical Dataset</h3>
+            <p style="font-size:0.86rem; color:var(--ink-muted);">All offline measurements reflect 1997–1998 MovieLens 100K ratings (943 users, 1,682 movies); generalizing latency or ranking gains to million-item catalogs requires larger datasets.</p>
+        </div>
+    </div>
+</section>
+{% endblock %}

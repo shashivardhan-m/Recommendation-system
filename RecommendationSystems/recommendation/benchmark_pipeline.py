@@ -11,14 +11,13 @@ Enforces strict train/validation/test isolation:
 """
 
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import pandas as pd
 from surprise import Dataset, Reader
 
 from .collaborative import get_top_n_predictions, train_svd_model
 from .config import COLD_START_LEVELS, POSITIVE_RATING_THRESHOLD, SVD_RANDOM_STATE
-from .content_based import compute_content_features, get_user_content_recommendations
-from .data_loader import ML100KLoader
+from .content_based import get_user_content_recommendations
 from .evaluator import evaluate_recommendations
 from .hybrid import hybrid_recommendations
 from .popularity import fit_popularity_baseline, get_popularity_recommendations

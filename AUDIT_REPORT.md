@@ -473,5 +473,26 @@ interactions.create sig: (*, request: 'Any' = None, ..., **body: 'Any') -> ...
    - Could not be executed against the Gemini API because `GOOGLE_API_KEY` is not set in the environment, `gemini_reranker.py` has a syntax error + `DEFAULT_MODEL` `ImportError` + `generation_config` kwarg error, and outbound network access is disabled in the sandbox.
 5. **Reference PDF (`BASEPAPER`) Content (Uninspected):**
    - [`BASEPAPER/A_Review_of_Generative_AI_in_Recommendation_Systems.pdf`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/BASEPAPER/A_Review_of_Generative_AI_in_Recommendation_Systems.pdf) was verified present (347 KB) but its PDF text was not extracted or cross-checked against README claims.
-6. **Git Commit History (Unavailable):**
-   - `git status` / `git log` failed (`fatal: not a git repository`), so prior commits (including any historically committed `.env` or exposed keys referenced in `settings.py#L33-L34`) could not be inspected.
+6. **Git Commit History (Unavailable in initial baseline directory):**
+   - `git status` / `git log` failed in the initial unversioned snapshot (`fatal: not a git repository`), so prior commits were inspected only after restoring the Git repository (confirming 5 historical `AIza...`-patterned strings in pre-remediation commits).
+
+---
+
+## 5. Post-Audit Remediation & Verification Status
+
+All 41 technical issues identified in Sections 1–3 above have since been remediated across subsequent engineering phases:
+
+| Audit Category | Resolution Implemented | Current Status |
+|---|---|---|
+| **Syntax errors & empty modules (`#1–#4`)** | Repaired `content_based.py`, `hybrid.py`, `gemini_reranker.py`; implemented Surprise SVD `collaborative.py` and `popularity.py`; removed invalid regex escape warnings in `users/forms.py`. | **Resolved** (`compileall` & `flake8` pass cleanly) |
+| **Genre parsing, IDs & paths (`#5–#15`)** | Parsed all 19 binary genres + release years cleanly (`u.item`), converted Surprise internal vs. raw IDs safely, consolidated duplicate ML-100K copies, removed hardcoded paths, and separated ML benchmark IDs (`1–943`) from Django user PKs. | **Resolved** (`test_recommendation.py`, `test_dataset_pipeline.py` pass) |
+| **Leakage, evaluation & benchmarks (`#16–#24`)** | Implemented deterministic chronological `70/15/15` split (`0` overlaps), validation-only tuning, order-preserving metrics (`evaluator.py`), paired statistics (`statistics.py`), and `run_benchmark.py` (`N = 887` full non-LLM cohort). | **Resolved** (`M1`–`M5` complete; `M6` pending live API key) |
+| **Django routes, auth & security (`#25–#38`)** | Replaced broken custom auth with `django.contrib.auth` PBKDF2 hashing, removed hardcoded admin credentials & password logs, enforced `@staff_required`, `@require_POST` + CSRF, rate limiting (`security.py`), XSS-safe rendering, real `xhtml2pdf` export, and user isolation. | **Resolved** (`users/tests.py`, `admins/tests.py`, `manage.py check` pass) |
+| **Docs, secret hygiene & cleanup (`#39–#41`)** | Removed unsupported GAN/VAE/synthetic claims, deleted `login` & `generate.html`, replaced bloated `.gitignore`, added `SecretRedactingFilter` structured logging, pinned dependencies, CI workflow, and `REPRODUCIBILITY.md` / `SECURITY.md` / `LIMITATIONS.md`. | **Resolved** (Note: prior git commits retain pre-remediation key strings; rotation/history rewrite advised in [SECURITY.md](SECURITY.md)) |
+
+### Current Verification Summary
+- **`python3 -m compileall -q RecommendationSystems`:** Exited `0`
+- **`python3 manage.py check` / `makemigrations --check --dry-run`:** `System check identified no issues (0 silenced).` / `No changes detected`
+- **`pytest -v`:** **`69 passed, 1 warning`** (unit, integration, metric/statistics, leakage, mocked Gemini, MLOps reproducibility, Django security, and E2E tests)
+- **Measured statement coverage (`trace`):** **`2520/3208` (`78.6%`)**
+- **Live Gemini LLM benchmark (`M6`):** Remains explicitly **pending** until an active `GOOGLE_API_KEY` is provided in a networked environment.

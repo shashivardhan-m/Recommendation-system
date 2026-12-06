@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.0.0",
+  "model_version": "1.0.0",
+  "trained_at_utc": "2026-12-06T15:04:27.363735+00:00",
+  "artifacts": {
+    "svd": {
+      "filename": "svd_model.pkl",
+      "artifact_type": "svd",
+      "size_bytes": 2970280,
+      "sha256": "02110345c5370314d66db617627d5a8bf1d449fd2a16501fdb508a8be30a8a8a"
+    },
+    "popularity": {
+      "filename": "popularity_model.pkl",
+      "artifact_type": "popularity",
+      "size_bytes": 93114,
+      "sha256": "fd326aac3ec1f3b2afb2d1ca49959dfbb6db3cfd6c8cc416d9267da4fc097d60"
+    }
+  },
+  "hyperparameters": {
+    "svd_n_factors": 50,
+    "svd_n_epochs": 20,
+    "svd_lr_all": 0.005,
+    "svd_reg_all": 0.02,
+    "svd_random_state": 42
+  },
+  "dataset_fingerprints": {
+    "u.data": {
+      "size_bytes": 1979173,
+      "sha256": "06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490"
+    },
+    "u.item": {
+      "size_bytes": 236344,
+      "sha256": "553841ebc7de3a0fd0d6b62a204ea30c1e651aacfb2814c7a6584ac52f2c5701"
+    },
+    "u.genre": {
+      "size_bytes": 202,
+      "sha256": "9757e0d3e6b298159a80dd48eaf938114690e911e39af97a76949ef1663610bb"
+    },
+    "u.user": {
+      "size_bytes": 22628,
+      "sha256": "f120e114da2e8cf314fd28f99417c94ae9ddf1cb6db8ce0e4b5995d40e90e62c"
+    },
+    "u.info": {
+      "size_bytes": 36,
+      "sha256": "5b0a40b2e47a729ee6203063f6dcf8790c2e63f5a18663e6ee318a72c5f3c27b"
+    },
+    "u.occupation": {
+      "size_bytes": 193,
+      "sha256": "cd5fbec9afe345d993a62fc7817df1a4a9079c4feb267b3118763b8fd942137d"
+    }
+  },
+  "split_stats": {
+    "protocol": "per_user_chronological_70_15_15",
+    "target_ratios": {
+      "train": 0.7,
+      "val": 0.15,
+      "test": 0.15
+    },
+    "actual_ratios": {
+      "train": 0.70042,
+      "val": 0.14979,
+      "test": 0.14979
+    },
+    "min_history_for_split": 5,
+    "insufficient_history_user_count": 0,
+    "insufficient_history_users": [],
+    "positive_relevance_threshold": 4.0,
+    "overlap_checks": {
+      "train_val_overlap": 0,
+      "train_test_overlap": 0,
+      "val_test_overlap": 0
+    },
+    "splits": {
+      "train": {
+        "n_ratings": 70042,
+        "n_users": 943,
+        "n_items": 1574,
+        "positive_ratings": 40832,
+        "positive_rate": 0.582965,
+        "timestamp_min": 874724710,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T03:05:10+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      },
+      "val": {
+        "n_ratings": 14979,
+        "n_users": 943,
+        "n_items": 1390,
+        "positive_ratings": 7411,
+        "positive_rate": 0.494759,
+        "timestamp_min": 874784095,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T19:34:55+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      },
+      "test": {
+        "n_ratings": 14979,
+        "n_users": 943,
+        "n_items": 1461,
+        "positive_ratings": 7132,
+        "positive_rate": 0.476133,
+        "timestamp_min": 874788388,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T20:46:28+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      }
+    }
+  },
+  "provenance": {
+    "recorded_at_utc": "2026-12-06T15:04:27.374406+00:00",
+    "python_version": "3.13.5",
+    "git_commit": "67583b9",
+    "packages": {
+      "Django": "6.0.3",
+      "numpy": "2.1.3",
+      "pandas": "2.2.3",
+      "scikit-learn": "1.6.1",
+      "scikit-surprise": "1.1.5",
+      "scipy": "1.15.3",
+      "pydantic": "2.14.4",
+      "google-genai": "3.6.1"
+    }
+  }
+}

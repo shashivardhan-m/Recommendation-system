@@ -9,7 +9,6 @@ import pandas as pd
 
 from recommendation import (
     benchmark_pipeline,
-    config,
     content_based,
     data_loader,
     hybrid,

@@ -1,3 +1,4 @@
+# Bytecode & Python packaging
 __pycache__/
 *.py[cod]
 *$py.class
@@ -8,20 +9,38 @@ __pycache__/
 dist/
 build/
 .eggs/
+
+# Virtual environments
 env/
 venv/
+.venv/
 ENV/
-*.sqlite3
-*.db
-*.log
-local_settings.py
-.DS_Store
-staticfiles/
-media/
-*.swp
-*.swo
-*~
+
+# Secrets & local overrides (never commit .env)
 .env
 .env.*
 !.env.example
+local_settings.py
+
+# Databases, logs & caches
+*.sqlite3
+*.db
+*.log
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+staticfiles/
+media/
+
+# Trained binary model pickles & Gemini response cache
+RecommendationSystems/models/*.pkl
 RecommendationSystems/models/gemini_cache/
+ml-100k.zip
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.swo
+*~

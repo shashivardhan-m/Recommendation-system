@@ -136,22 +136,18 @@
     "mmr_lambda": 0.5,
     "gemini_model": "gemini-2.5-flash",
     "gemini_enabled": false,
+    "gemini_timeout_seconds": 15.0,
+    "gemini_max_retries": 2,
+    "gemini_retry_backoff_seconds": 1.0,
+    "gemini_temperature": 0.2,
+    "gemini_max_output_tokens": 512,
+    "gemini_input_cost_per_1m": 0.15,
+    "gemini_output_cost_per_1m": 0.6,
+    "gemini_cache_dir": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models/gemini_cache",
     "top_n": 10,
     "cold_start_threshold": 3,
     "eval_k": 10,
     "model_save_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models",
     "split_metadata_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models/ml100k_split_metadata.json"
-  },
-  "evaluation_metadata": {
-    "validation_tuning": {
-      "best_svd_params": {
-        "n_factors": 50,
-        "n_epochs": 20,
-        "reg_all": 0.02
-      },
-      "best_alpha": 0.75,
-      "n_val_users_evaluated": 100
-    },
-    "cold_start_eval_users": 50
   }
 }

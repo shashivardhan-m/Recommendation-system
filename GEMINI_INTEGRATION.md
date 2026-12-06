@@ -68,8 +68,8 @@ Any validation failure deterministically returns the original hybrid order with 
 
 ### 5.1 Mocked API, Validation, Caching & Security Tests
 
-- **Command:** `cd RecommendationSystems && python3 -m unittest discover -s tests -v`
-- **Result:** **`Ran 42 tests in 5.035s` — `OK`** (including all 11 tests in [`test_gemini_reranker.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/tests/test_gemini_reranker.py) covering valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, and secret hygiene).
+- **Command:** `pytest -v` (or `cd RecommendationSystems && python3 -m unittest discover -s tests -v`)
+- **Result:** **`69 passed` in `pytest`** (covering all 11 mocked Gemini tests in [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py), plus the web-tier live/fallback UI tests in [`users/tests.py`](RecommendationSystems/users/tests.py): valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, secret hygiene, and distinct UI fallback/badge rendering). See also [`SECURITY.md`](SECURITY.md).
 
 ### 5.2 Real-LLM Evaluation Status
 

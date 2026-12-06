@@ -1,0 +1,237 @@
+{% extends 'base.html' %}
+{% block title %}Research Evaluation Dashboard — MovieRec Lab{% endblock %}
+
+{% block content %}
+<div class="section-header">
+    <div>
+        <div class="section-eyebrow">Empirical Benchmark Results</div>
+        <h1 class="page-title">Research Evaluation Dashboard</h1>
+        <p class="lead">
+            Charts and tables below are loaded verbatim from saved experiment outputs (<span class="mono">experiments/results/</span>). Pending or unexecuted stages display <em>Experiment pending</em> rather than synthetic placeholders.
+        </p>
+    </div>
+
+    {% if research.available_runs %}
+    <form method="GET" action="{% url 'research_dashboard' %}" style="display:flex; gap:0.5rem; align-items:center;">
+        <label for="run_select" class="form-label" style="margin:0; white-space:nowrap;">Experiment Run:</label>
+        <select id="run_select" name="run" onchange="this.form.submit()" style="width:auto; min-width:170px;">
+            {% for run_opt in research.available_runs %}
+                <option value="{{ run_opt }}" {% if run_opt == research.run_name %}selected{% endif %}>{{ run_opt }}</option>
+            {% endfor %}
+        </select>
+    </form>
+    {% endif %}
+</div>
+
+{% if not research.available %}
+    <div class="pending-state">
+        <strong>Experiment pending.</strong> No saved evaluation files were found for this run. Execute the benchmark pipeline to populate accuracy, diversity, cold-start, and telemetry records.
+    </div>
+{% else %}
+
+    {% if research.gemini_pending %}
+    <div class="alert warning" style="margin-bottom:1.5rem;">
+        <div>
+            <strong>M6 (Hybrid + Gemini LLM Reranking): Experiment pending.</strong>
+            <span style="display:block; font-size:0.86rem; margin-top:0.2rem;">
+                Reason recorded in saved telemetry: {{ research.gemini_reason|default:"API key not configured during offline benchmark run." }}
+                All M1–M5 metrics, 95% confidence intervals, statistical tests, cold-start curves, and latency measurements below are real saved results from <span class="mono">{{ research.config.cohort.evaluated_users }}</span> evaluated test users.
+            </span>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="grid-4" style="margin-bottom:1.75rem;">
+        <div class="kpi-tile">
+            <div class="kpi-label">Evaluated Users</div>
+            <div class="kpi-value">{{ research.config.cohort.evaluated_users|default:"—" }}</div>
+            <div class="kpi-note">{{ research.config.cohort.total_test_users }} total · {{ research.config.cohort.zero_relevant_test_users }} zero-relevant excluded</div>
+        </div>
+        <div class="kpi-tile">
+            <div class="kpi-label">Tuned Fusion Alpha</div>
+            <div class="kpi-value">{{ research.config.frozen_hyperparameters.hybrid_alpha|default:"—" }}</div>
+            <div class="kpi-note">Validation-tuned (n={{ research.config.validation_tuning.n_val_users }})</div>
+        </div>
+        <div class="kpi-tile">
+            <div class="kpi-label">Tuned MMR Lambda</div>
+            <div class="kpi-value">{{ research.config.frozen_hyperparameters.mmr_lambda|default:"—" }}</div>
+            <div class="kpi-note">Candidate pool: {{ research.config.frozen_hyperparameters.candidate_pool_size|default:"20" }}</div>
+        </div>
+        <div class="kpi-tile">
+            <div class="kpi-label">Gemini API Cost</div>
+            <div class="kpi-value" style="font-size:1.25rem; padding-top:0.2rem;">
+                {% if research.gemini_pending %}
+                    <span class="badge badge-amber">Experiment pending</span>
+                {% else %}
+                    ${{ research.api_telemetry.telemetry.estimated_cost_usd|floatformat:4 }}
+                {% endif %}
+            </div>
+            <div class="kpi-note">
+                Budget cap: ${{ research.api_telemetry.gemini_evaluation.max_api_cost_usd|default:"0.50" }} · {{ research.api_telemetry.gemini_evaluation.model|default:"gemini-2.5-flash" }}
+            </div>
+        </div>
+    </div>
+
+    <!-- Accuracy & Ranking Charts -->
+    <div class="grid-2" style="margin-bottom:1.5rem;">
+        <section class="chart-card">
+            <div class="chart-header">
+                <div>
+                    <div class="section-eyebrow">Accuracy &amp; Ranking (RQ1)</div>
+                    <h2 style="font-size:1.25rem;">Test-Set Ranking Metrics (95% Bootstrap CI)</h2>
+                </div>
+                <div class="chart-controls" role="group" aria-label="Accuracy metric selector">
+                    <button type="button" class="chart-tab is-active" data-acc-tab data-metric="ndcg@10">NDCG@10</button>
+                    <button type="button" class="chart-tab" data-acc-tab data-metric="precision@10">Precision@10</button>
+                    <button type="button" class="chart-tab" data-acc-tab data-metric="recall@10">Recall@10</button>
+                    <button type="button" class="chart-tab" data-acc-tab data-metric="hit_rate@10">Hit Rate@10</button>
+                    <button type="button" class="chart-tab" data-acc-tab data-metric="mrr@10">MRR@10</button>
+                    <button type="button" class="chart-tab" data-acc-tab data-metric="ndcg@5">NDCG@5</button>
+                </div>
+            </div>
+            <div id="chart-accuracy" class="svg-chart-wrap"></div>
+        </section>
+
+        <!-- Diversity & Novelty Charts -->
+        <section class="chart-card">
+            <div class="chart-header">
+                <div>
+                    <div class="section-eyebrow">Beyond Accuracy (RQ3)</div>
+                    <h2 style="font-size:1.25rem;">Diversity, Novelty &amp; Coverage</h2>
+                </div>
+                <div class="chart-controls" role="group" aria-label="Diversity metric selector">
+                    <button type="button" class="chart-tab is-active" data-div-tab data-metric="ild@10">ILD@10 (Diversity)</button>
+                    <button type="button" class="chart-tab" data-div-tab data-metric="novelty@10">Novelty@10</button>
+                    <button type="button" class="chart-tab" data-div-tab data-metric="catalog_coverage@10_pct">Coverage %</button>
+                    <button type="button" class="chart-tab" data-div-tab data-metric="popularity_bias@10">Pop Bias@10</button>
+                </div>
+            </div>
+            <div id="chart-diversity" class="svg-chart-wrap"></div>
+        </section>
+    </div>
+
+    <!-- Cold-Start Performance Chart -->
+    <section class="chart-card" style="margin-bottom:1.5rem;">
+        <div class="chart-header">
+            <div>
+                <div class="section-eyebrow">Cold-Start Analysis (RQ4)</div>
+                <h2 style="font-size:1.3rem;">Controlled Cold-Start Performance Across History Sizes (k = 0, 1, 3, 5)</h2>
+                <p style="font-size:0.84rem; color:var(--ink-muted);">Evaluated over {{ research.config.cli_args.cold_start_users|default:"100" }} test users with zero validation/test leakage.</p>
+            </div>
+            <div class="chart-controls" role="group" aria-label="Cold-start metric selector">
+                <button type="button" class="chart-tab is-active" data-cs-tab data-metric="ndcg@10">NDCG@10</button>
+                <button type="button" class="chart-tab" data-cs-tab data-metric="hit_rate@10">Hit Rate@10</button>
+                <button type="button" class="chart-tab" data-cs-tab data-metric="precision@10">Precision@10</button>
+                <button type="button" class="chart-tab" data-cs-tab data-metric="ild@10">ILD@10</button>
+                <button type="button" class="chart-tab" data-cs-tab data-metric="coverage@10">Coverage %</button>
+            </div>
+        </div>
+        <div id="chart-cold-start" class="svg-chart-wrap"></div>
+    </section>
+
+    <!-- Latency & Gemini Cost Telemetry -->
+    <div class="grid-2" style="margin-bottom:1.75rem;">
+        <section class="chart-card">
+            <div class="chart-header">
+                <div>
+                    <div class="section-eyebrow">Efficiency (RQ5)</div>
+                    <h2 style="font-size:1.25rem;">Per-User Inference Latency (ms)</h2>
+                </div>
+                <div class="chart-controls" role="group" aria-label="Latency metric selector">
+                    <button type="button" class="chart-tab is-active" data-lat-tab data-metric="latency_mean_ms">Mean (ms)</button>
+                    <button type="button" class="chart-tab" data-lat-tab data-metric="latency_median_ms">Median (ms)</button>
+                    <button type="button" class="chart-tab" data-lat-tab data-metric="latency_p95_ms">P95 (ms)</button>
+                </div>
+            </div>
+            <div id="chart-latency" class="svg-chart-wrap"></div>
+        </section>
+
+        <section class="chart-card">
+            <div class="section-eyebrow">LLM Telemetry &amp; Budget Guardrails (RQ2 / RQ5)</div>
+            <h2 style="font-size:1.25rem; margin-bottom:0.75rem;">Gemini API Cost &amp; Token Accounting</h2>
+
+            {% if research.gemini_pending %}
+                <div class="pending-state" style="margin-bottom:1rem;">
+                    <strong>Experiment pending.</strong> No live Gemini API evaluation requests were executed in saved run <span class="mono">{{ research.run_name }}</span>.
+                </div>
+            {% endif %}
+
+            <div class="table-wrap">
+                <table class="data-table">
+                    <tbody>
+                        <tr>
+                            <th>Evaluation Status</th>
+                            <td class="mono">{{ research.api_telemetry.gemini_evaluation.status|default:"pending" }}</td>
+                        </tr>
+                        <tr>
+                            <th>Model Target</th>
+                            <td class="mono">{{ research.api_telemetry.gemini_evaluation.model|default:"gemini-2.5-flash" }}</td>
+                        </tr>
+                        <tr>
+                            <th>Total Requests / Live Successes</th>
+                            <td class="mono">{{ research.api_telemetry.telemetry.total_requests|default:0 }} / {{ research.api_telemetry.telemetry.live_successes|default:0 }}</td>
+                        </tr>
+                        <tr>
+                            <th>Total Tokens (Prompt / Completion)</th>
+                            <td class="mono">{{ research.api_telemetry.telemetry.total_tokens|default:0 }} ({{ research.api_telemetry.telemetry.prompt_tokens|default:0 }} / {{ research.api_telemetry.telemetry.completion_tokens|default:0 }})</td>
+                        </tr>
+                        <tr>
+                            <th>Estimated API Cost (USD)</th>
+                            <td class="mono">${{ research.api_telemetry.telemetry.estimated_cost_usd|default:0|floatformat:4 }} (cap ${{ research.api_telemetry.gemini_evaluation.max_api_cost_usd|default:0.50 }})</td>
+                        </tr>
+                        <tr>
+                            <th>Mean Gemini Latency</th>
+                            <td class="mono">{{ research.api_telemetry.telemetry.mean_latency_seconds|default:0|floatformat:3 }} s</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- Statistical Significance Table -->
+    {% if research.statistical_comparisons %}
+    <section class="card">
+        <div style="margin-bottom:1rem;">
+            <div class="section-eyebrow">Paired Statistical Comparisons</div>
+            <h2 style="font-size:1.25rem;">Holm-Adjusted Paired Significance Tests (n={{ research.config.cohort.evaluated_users }})</h2>
+            <p style="font-size:0.84rem; color:var(--ink-muted);">Paired two-sided t-tests and Wilcoxon signed-rank tests with Holm-Bonferroni family-wise error correction.</p>
+        </div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Metric</th>
+                        <th>Comparison</th>
+                        <th>Mean Diff (B - A)</th>
+                        <th>95% CI Diff</th>
+                        <th>Cohen's dz</th>
+                        <th>Paired t p (Holm)</th>
+                        <th>Wilcoxon p (Holm)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in research.statistical_comparisons %}
+                    <tr>
+                        <td class="mono"><strong>{{ row.metric }}</strong></td>
+                        <td class="mono">{{ row.method_a }} &rarr; {{ row.method_b }}</td>
+                        <td class="mono">{{ row.mean_diff|floatformat:5 }}</td>
+                        <td class="mono">[{{ row.ci_low|floatformat:5 }}, {{ row.ci_high|floatformat:5 }}]</td>
+                        <td class="mono">{{ row.cohens_dz|floatformat:4 }}</td>
+                        <td class="mono">{{ row.t_pvalue_holm|stringformat:".3e" }}</td>
+                        <td class="mono">{{ row.wilcoxon_pvalue_holm|stringformat:".3e" }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
+
+    {{ research.chart_payload|json_script:"research-chart-data" }}
+{% endif %}
+{% endblock %}
+
+{% block extra_scripts %}
+    {% include "partials/_charts_js.html" %}
+{% endblock %}

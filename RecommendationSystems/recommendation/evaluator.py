@@ -9,7 +9,7 @@ beyond-accuracy, and operational metrics:
 """
 
 import math
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 import numpy as np
 
 from .diversity import intra_list_diversity

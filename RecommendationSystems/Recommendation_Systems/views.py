@@ -1,18 +1,47 @@
+"""Top-level informational and research evaluation views."""
+
 from django.shortcuts import render
-from users.forms import UserRegistrationForm
+
+from recommendation.gemini_reranker import is_available as is_gemini_available
+from users.research_data import load_experiment_results
 
 
 def index(request):
-    return render(request, 'index.html', {})
+    """Public landing page explaining system architecture, methods, and verified evaluation status."""
+    research = load_experiment_results()
+    return render(
+        request,
+        "index.html",
+        {
+            "research": research,
+            "gemini_available": is_gemini_available(),
+        },
+    )
 
-def AdminLogin(request):
-    return render(request, 'AdminLogin.html', {})
 
-def UserLogin(request):
-    print("Rendering UserLogin page...")  # Check if view is called
-    return render(request, 'UserLogin.html')
+def research_dashboard(request):
+    """Public research evaluation dashboard loading actual saved experiment artifacts."""
+    run_param = request.GET.get("run")
+    research = load_experiment_results(run_name=run_param)
+    return render(
+        request,
+        "research.html",
+        {
+            "research": research,
+            "gemini_available": is_gemini_available(),
+        },
+    )
 
 
-def UserRegister(request):
-    form = UserRegistrationForm()
-    return render(request, 'UserRegistration.html', {'form': form})
+def methodology(request):
+    """Public methodology, split protocol, tuning, and documented limitations page."""
+    run_param = request.GET.get("run")
+    research = load_experiment_results(run_name=run_param)
+    return render(
+        request,
+        "methodology.html",
+        {
+            "research": research,
+            "gemini_available": is_gemini_available(),
+        },
+    )

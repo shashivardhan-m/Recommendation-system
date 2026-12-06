@@ -1,37 +1,102 @@
-from django.db import models
-from django.contrib.auth.hashers import make_password, check_password
+"""User models linked to Django's built-in authentication and real-user preferences."""
 
-
-# Create your models here.
+from django.conf import settings
 from django.db import models
 
 
-# Custom user model that extends Django's capabilities while maintaining
-# existing fields. Passwords are hashed using Django's make_password.
 class UserRegistrationModel(models.Model):
+    """Minimal account approval profile linked 1-to-1 with Django's auth User."""
+
+    STATUS_CHOICES = [
+        ("waiting", "Waiting"),
+        ("activated", "Activated"),
+        ("deactivated", "Deactivated"),
+    ]
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="registration_profile",
+        null=True,
+        blank=True,
+    )
     name = models.CharField(max_length=100)
-    loginid = models.CharField(unique=True, max_length=100, help_text="Used for login")
-    password = models.CharField(max_length=128, help_text="Hashed password")
-    mobile = models.CharField(unique=True, max_length=100)
-    email = models.CharField(unique=True, max_length=100)
-    locality = models.CharField(max_length=100)
-    address = models.CharField(max_length=1000)
-    city = models.CharField(max_length=100)
-    state = models.CharField(max_length=100)
-    status = models.CharField(max_length=100, default="pending")
+    loginid = models.CharField(unique=True, max_length=100, help_text="Username for login")
+    email = models.EmailField(unique=True, max_length=254)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="waiting")
+    created_at = models.DateTimeField(auto_now_add=True, null=True)
 
     def __str__(self):
         return self.loginid
 
-    # Property to check password validity using Django's check_password
-    def check_password(self, raw_password):
-        return check_password(raw_password, self.password)
+    class Meta:
+        db_table = "UserRegistrations"
 
-    # Save method that automatically hashes the password
-    def save(self, *args, **kwargs):
-        if self.password and not self.password.startswith('django.contrib.auth.hashers.make_password'):
-            self.password = make_password(self.password)
-        super().save(*args, **kwargs)
+
+class UserGenrePreference(models.Model):
+    """Explicit genre preference selected during real-user onboarding."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="genre_preferences",
+    )
+    genre = models.CharField(max_length=50)
 
     class Meta:
-        db_table = 'UserRegistrations'
+        unique_together = ("user", "genre")
+        ordering = ["genre"]
+
+    def __str__(self):
+        return f"{self.user.username}: {self.genre}"
+
+
+class UserMovieRating(models.Model):
+    """Explicit movie rating (1-5) submitted by a real web user during onboarding."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="movie_ratings",
+    )
+    item_id = models.PositiveIntegerField()
+    rating = models.PositiveSmallIntegerField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("user", "item_id")
+        ordering = ["-updated_at", "item_id"]
+
+    def __str__(self):
+        return f"{self.user.username} -> item {self.item_id}: {self.rating}"
+
+
+class RecommendationHistory(models.Model):
+    """Persisted recommendation generation history scoped strictly to the requesting user."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="recommendation_history",
+    )
+    mode = models.CharField(max_length=32, default="real_user")
+    mode_label = models.CharField(max_length=120, default="")
+    demo_user_id = models.PositiveIntegerField(null=True, blank=True)
+    method = models.CharField(max_length=32)
+    top_n = models.PositiveSmallIntegerField(default=10)
+    alpha = models.FloatField(default=0.75)
+    mmr_lambda = models.FloatField(default=0.3)
+    is_cold_start = models.BooleanField(default=False)
+    fallback_used = models.BooleanField(default=False)
+    fallback_reason = models.TextField(blank=True, default="")
+    gemini_used = models.BooleanField(default=False)
+    gemini_source = models.CharField(max_length=32, default="none")
+    gemini_explanation = models.TextField(blank=True, default="")
+    results_json = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.user.username} [{self.mode}/{self.method}] @ {self.created_at}"

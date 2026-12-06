@@ -8,10 +8,11 @@ All metrics, confidence intervals, p-values, cold-start curves, latencies, and l
 
 | Run | Command | Cohort | Status | Output Directory |
 |---|---|---|---|---|
-| **Metric & Pipeline Unit Tests** | `python3 -m unittest discover -s tests -v` | 47 tests | **PASS (47/47)** | [`tests/`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/tests/) |
-| **Smoke Experiment** | `python3 experiments/run_benchmark.py --seed 42 --num-users 25 --cold-start-users 20 --output-dir experiments/results/smoke --gemini-budget 0` | 25 test users, 20 cold-start | **Completed** | [`results/smoke/`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/smoke/) |
-| **Complete Non-LLM Benchmark** | `python3 experiments/run_benchmark.py --seed 42 --cold-start-users 100 --output-dir experiments/results/full_non_llm --methods M1,M2,M3,M4,M5,M6 --gemini-budget 0` | **887 eligible test users** (`56` zero-relevant excluded), 100 cold-start | **Completed (`M1..M5`)** | [`results/full_non_llm/`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/) |
-| **Real Gemini Benchmark (`M6`)** | Same CLI (`--methods ... M6`) | Pending credentials & budget | **PENDING** | [`api_telemetry.json`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/api_telemetry.json) |
+| **Full Automated Test Suite** | `pytest -v` | 69 tests (ML, Leakage, Gemini Mock, Security, E2E) | **PASS (69/69)** | [`tests/`](RecommendationSystems/tests/) & [`users/tests.py`](RecommendationSystems/users/tests.py) |
+| **Smoke Experiment (25 users)** | `python3 experiments/run_benchmark.py --seed 42 --num-users 25 --cold-start-users 20 --output-dir experiments/results/smoke --gemini-budget 0` | 25 test users, 20 cold-start | **Completed** | [`results/smoke/`](RecommendationSystems/experiments/results/smoke/) |
+| **Smoke Experiment (10 users)** | `python3 experiments/run_benchmark.py --seed 42 --num-users 10 --methods M1,M2,M3,M4,M5 --cold-start-users 10 --output-dir /tmp/repro_smoke_bench` | 10 test users, 10 cold-start | **Completed (`M1..M5`)** | `/tmp/repro_smoke_bench` |
+| **Complete Non-LLM Benchmark** | `python3 experiments/run_benchmark.py --seed 42 --cold-start-users 100 --output-dir experiments/results/full_non_llm --methods M1,M2,M3,M4,M5,M6 --gemini-budget 0` | **887 eligible test users** (`56` zero-relevant excluded), 100 cold-start | **Completed (`M1..M5`)** | [`results/full_non_llm/`](RecommendationSystems/experiments/results/full_non_llm/) |
+| **Real Gemini Benchmark (`M6`)** | Same CLI (`--methods ... M6`) | Pending credentials & budget | **PENDING** | [`api_telemetry.json`](RecommendationSystems/experiments/results/full_non_llm/api_telemetry.json) |
 
 ---
 
@@ -102,6 +103,6 @@ Full-run artifacts under [`RecommendationSystems/experiments/results/full_non_ll
 - [`statistical_comparisons.csv`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/statistical_comparisons.csv)
 - [`confidence_intervals.json`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/confidence_intervals.json)
 - [`cold_start_results.csv`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/cold_start_results.csv)
-- [`api_telemetry.json`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/api_telemetry.json)
-- [`benchmark.log`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/benchmark.log)
+- [`api_telemetry.json`](RecommendationSystems/experiments/results/full_non_llm/api_telemetry.json)
+- `benchmark.log` *(generated locally at runtime; excluded from git via `*.log` in `.gitignore`)*
 - Charts: [`accuracy_comparison.png`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/charts/accuracy_comparison.png), [`diversity_novelty_tradeoff.png`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/charts/diversity_novelty_tradeoff.png), [`cold_start_curves.png`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/charts/cold_start_curves.png), [`latency_comparison.png`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/experiments/results/full_non_llm/charts/latency_comparison.png)

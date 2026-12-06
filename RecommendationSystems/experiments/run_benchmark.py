@@ -46,7 +46,12 @@ from recommendation.content_based import (
     compute_content_features,
     get_user_content_recommendations,
 )
-from recommendation.data_loader import build_safe_user_prompt_context, load_ml100k
+from recommendation.data_loader import (
+    build_safe_user_prompt_context,
+    compute_dataset_fingerprints,
+    load_ml100k,
+)
+from recommendation.logging_utils import collect_runtime_provenance, configure_structured_logger
 from recommendation.diversity import intra_list_diversity, mmr_rerank
 from recommendation.evaluator import (
     average_precision_at_k,
@@ -83,19 +88,12 @@ METHOD_LABELS = {
 
 
 def _configure_logger(log_path: str) -> logging.Logger:
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    logger = logging.getLogger("recsys_benchmark")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-
-    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-    fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
-    fh.setFormatter(fmt)
-    sh = logging.StreamHandler(sys.stdout)
-    sh.setFormatter(fmt)
-    logger.addHandler(fh)
-    logger.addHandler(sh)
-    return logger
+    return configure_structured_logger(
+        name="recsys_benchmark",
+        level="INFO",
+        log_file=log_path,
+        json_format=False,
+    )
 
 
 def _tune_on_validation(
@@ -932,6 +930,8 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             "evaluated_users": len(eval_users),
         },
         "split_statistics": loader.split_stats,
+        "dataset_fingerprints": compute_dataset_fingerprints(),
+        "provenance": collect_runtime_provenance(),
     }
     with open(os.path.join(out_dir, "config.json"), "w", encoding="utf-8") as f:
         json.dump(config_payload, f, indent=2)

@@ -8,7 +8,7 @@ Provides:
 - Holm-Bonferroni multiple-comparison p-value correction
 """
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 import numpy as np
 from scipy import stats
 

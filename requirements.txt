@@ -1,4 +1,4 @@
-# Core web framework & environment
+# Core web framework & environment (Python >=3.10, <3.14)
 Django>=5.2,<6.1
 python-dotenv>=1.0.0,<2.0.0
 pydantic>=2.6.0,<3.0.0
@@ -8,10 +8,11 @@ numpy>=2.0.0,<3.0.0
 pandas>=2.2.0,<3.0.0
 scikit-learn>=1.5.0,<2.0.0
 scikit-surprise>=1.1.4,<2.0.0
+scipy>=1.13.0,<2.0.0
 
 # Reporting & visualization
 matplotlib>=3.8.0,<4.0.0
 xhtml2pdf>=0.2.15,<1.0.0
 
-# Optional Gemini reranker SDK (not required for core recommendation engine)
+# Optional Gemini reranker SDK (not required for offline serving or CI)
 google-genai>=1.0.0,<4.0.0

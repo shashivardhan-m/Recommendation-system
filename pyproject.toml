@@ -1,0 +1,50 @@
+[project]
+name = "hybrid-movie-recommender"
+version = "1.0.0"
+description = "Reproducible MovieLens 100K hybrid recommendation system and research workbench"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+
+[tool.pytest.ini_options]
+pythonpath = ["RecommendationSystems"]
+testpaths = [
+    "RecommendationSystems/tests",
+    "RecommendationSystems/users/tests.py",
+    "RecommendationSystems/admins/tests.py",
+]
+python_files = ["test_*.py", "tests.py"]
+addopts = "-ra"
+
+[tool.coverage.run]
+source = [
+    "RecommendationSystems/recommendation",
+    "RecommendationSystems/users",
+    "RecommendationSystems/admins",
+    "RecommendationSystems/Recommendation_Systems",
+]
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "*/tests.py",
+    "RecommendationSystems/manage.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = [
+    ".git",
+    "__pycache__",
+    "RecommendationSystems/*/migrations/*",
+    "RecommendationSystems/ml-100k",
+    "RecommendationSystems/models",
+    "RecommendationSystems/experiments/results",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402"]
