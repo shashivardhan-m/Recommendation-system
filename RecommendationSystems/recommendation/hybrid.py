@@ -1,140 +1,362 @@
-"""Hybrid Recommendation Module combining collaborative and content-based signals.
+"""
+Hybrid Recommendation Module combining collaborative and content-based signals.
 
-Implements weighted hybrid ranking with configurable parameters.
+Implements normalized weighted hybrid ranking, personalized user content
+profiles, configurable/validated weights, popularity cold-start fallback, and
+optional MMR diversity reranking.
 """
 
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import numpy as np
-import pandas as pd
-from .collaborative import get_top_n_predictions, predict_rating
-from .content_based import get_content_based_recommendations, load_item_metadata, compute_content_similarity
+
+from .collaborative import _get_rated_raw_items, get_top_n_predictions, train_svd_model
+from .config import (
+    HYBRID_ALPHA,
+    HYBRID_WEIGHTING_STRATEGY,
+    POSITIVE_RATING_THRESHOLD,
+    SVD_LR_ALL,
+    SVD_N_EPOCHS,
+    SVD_N_FACTORS,
+    SVD_RANDOM_STATE,
+    SVD_REG_ALL,
+    VALID_WEIGHTING_STRATEGIES,
+)
+from .content_based import (
+    compute_content_features,
+    get_content_based_recommendations,
+    get_user_content_recommendations,
+)
+from .data_loader import ML100KLoader
+from .diversity import mmr_rerank
+from .popularity import fit_popularity_baseline, get_popularity_recommendations
 
 
-def hybrid_recommendations(user_id, item_id, sim_matrix=None, 
-                          weighting=' weighted_alpha',
-                          alpha=0.5, n=10):
-    """Generate hybrid recommendations combining collaborative and content-based signals.
-    
-    Parameters:
-    -----------
-    user_id : int
-        User ID
-    item_id : int
-        Target item ID (for content-based) or None for pure collaborative
-    sim_matrix : numpy array, optional
-        Precomputed content-based similarity matrix
-    weighting : str
-        Hybrid weighting strategy:
-        - 'alpha': Weighted average with parameter alpha
-        - 'ce': Clever move (prediction + similarity)
-        - 'wrec': Weighted reciprocal
-    alpha : float
-        Weight for collaborative signal (0=content-only, 1=collaborative-only, default: 0.5)
-    n : int
-        Number of recommendations
-    
-    Returns:
-    --------
-    list: [(item_id, hybrid_score), ...] sorted by hybrid score
-    """
-    # Get collaborative predictions
-    collab_scores = {}
+def validate_hybrid_params(alpha: float, weighting: str) -> Tuple[float, str]:
+    """Validate hybrid weight alpha in [0, 1] and weighting strategy."""
+    if isinstance(alpha, bool):
+        raise ValueError("alpha must be a float between 0.0 and 1.0")
     try:
-        top_collab = get_top_n_predictions(
-            None, None, n=n*2, user_ids=[user_id]
+        alpha_val = float(alpha)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("alpha must be numeric") from exc
+
+    if np.isnan(alpha_val) or np.isinf(alpha_val) or not (0.0 <= alpha_val <= 1.0):
+        raise ValueError("alpha must be between 0.0 and 1.0")
+
+    if not isinstance(weighting, str) or weighting.strip() not in VALID_WEIGHTING_STRATEGIES:
+        raise ValueError(
+            f"weighting must be one of {VALID_WEIGHTING_STRATEGIES}, got {weighting!r}"
         )
-        if user_id in collab_scores:
-            for item_id_, score in collab_scores[user_id]:
-                collab_scores[item_id_] = score
-    except Exception as e:
-        print(f"Collaborative filtering error: {e}")
-    
-    # Get content-based scores
-    content_scores = {}
+
+    return alpha_val, weighting.strip()
+
+
+def _normalize_score_dict(scores: Dict[int, float]) -> Dict[int, float]:
+    """Min-max normalize a {item_id: score} dictionary to [0.0, 1.0]."""
+    if not scores:
+        return {}
+    vals = list(scores.values())
+    min_v = min(vals)
+    max_v = max(vals)
+    if max_v == min_v:
+        fill = 1.0 if max_v > 0.0 else 0.0
+        return {iid: fill for iid in scores}
+    span = max_v - min_v
+    return {iid: (val - min_v) / span for iid, val in scores.items()}
+
+
+def _extract_user_interactions(
+    user_id: Union[int, str],
+    trainset,
+    user_interactions: Optional[Iterable[Tuple[int, float]]] = None,
+) -> List[Tuple[int, float]]:
+    """Extract [(raw_item_id, rating), ...] from trainset or explicit interactions."""
+    if user_interactions is not None:
+        cleaned: List[Tuple[int, float]] = []
+        for raw_iid, rating in user_interactions:
+            try:
+                cleaned.append((int(raw_iid), float(rating)))
+            except (TypeError, ValueError):
+                continue
+        return cleaned
+
+    if trainset is None:
+        return []
+
     try:
-        if sim_matrix is not None and item_id is not None:
-            # For a target item, get similar items' content scores
-            # This is a simplified approach
-            content_scores = {}  # Placeholder
-    except Exception as e:
-        print(f"Content-based error: {e}")
-    
-    # Combine scores using specified weighting strategy
-    all_items = set(list(collab_scores.keys()) + list(content_scores.keys()))
-    
-    hybrid_scores = {}
-    for item in all_items:
-        c_score = collab_scores.get(item, 0)
-        cont_score = content_scores.get(item, 0)
-        
-        if weighting == 'alpha':
-            # Weighted average: alpha * collaborative + (1-alpha) * content
-            hybrid_scores[item] = alpha * c_score + (1 - alpha) * cont_score
-        elif weighting == 'ce':
-            # Clever move: prediction + similarity-weighted
-            hybrid_scores[item] = c_score + cont_score
-        elif weighting == 'wrec':
-            # Weighted reciprocal: 1/(alpha/c + (1-alpha)/cont)
-            if c_score > 0 and cont_score > 0:
-                hybrid_scores[item] = 1 / (alpha / c_score + (1 - alpha) / cont_score)
-            elif c_score > 0:
-                hybrid_scores[item] = c_score
-            elif cont_score > 0:
-                hybrid_scores[item] = cont_score
-    
-    # Sort by hybrid score and return top n
-    sorted_items = sorted(hybrid_scores.items(), key=lambda x: x[1], reverse=True)
+        raw_uid = int(user_id)
+        inner_uid = trainset.to_inner_uid(raw_uid)
+    except (TypeError, ValueError):
+        return []
+
+    return [
+        (int(trainset.to_raw_iid(inner_iid)), float(rating))
+        for inner_iid, rating in trainset.ur[inner_uid]
+    ]
+
+
+def hybrid_recommendations(
+    user_id: Union[int, str],
+    item_id: Optional[int] = None,
+    sim_matrix: Optional[np.ndarray] = None,
+    weighting: str = HYBRID_WEIGHTING_STRATEGY,
+    alpha: float = HYBRID_ALPHA,
+    n: int = 10,
+    svd=None,
+    trainset=None,
+    item_ids: Optional[Sequence[int]] = None,
+    genre_matrix: Optional[np.ndarray] = None,
+    user_interactions: Optional[Iterable[Tuple[int, float]]] = None,
+    popularity_model: Optional[Dict[str, Any]] = None,
+    positive_threshold: float = POSITIVE_RATING_THRESHOLD,
+    mmr_lambda: Optional[float] = None,
+    exclude_rated: bool = True,
+    candidate_items: Optional[Iterable[int]] = None,
+    hybrid_system: Optional[Dict[str, Any]] = None,
+) -> List[Tuple[int, float]]:
+    """Generate validated, duplicate-free hybrid recommendations for a user."""
+    alpha_val, strategy = validate_hybrid_params(alpha, weighting)
+    if mmr_lambda is not None:
+        if isinstance(mmr_lambda, bool) or not (0.0 <= float(mmr_lambda) <= 1.0):
+            raise ValueError("mmr_lambda must be between 0.0 and 1.0")
+
+    if n <= 0:
+        return []
+
+    if hybrid_system is not None:
+        svd = svd if svd is not None else hybrid_system.get("svd")
+        trainset = trainset if trainset is not None else hybrid_system.get("trainset")
+        sim_matrix = sim_matrix if sim_matrix is not None else hybrid_system.get("sim_matrix")
+        item_ids = item_ids if item_ids is not None else hybrid_system.get("item_ids")
+        genre_matrix = (
+            genre_matrix if genre_matrix is not None else hybrid_system.get("genre_matrix")
+        )
+        popularity_model = (
+            popularity_model
+            if popularity_model is not None
+            else hybrid_system.get("popularity_model")
+        )
+
+    ts = trainset if trainset is not None else getattr(svd, "trainset", None)
+    interactions = _extract_user_interactions(user_id, ts, user_interactions)
+    rated_items: Set[int] = (
+        {iid for iid, _ in interactions} if exclude_rated else set()
+    )
+    if exclude_rated and ts is not None:
+        rated_items |= _get_rated_raw_items(ts, user_id)
+
+    # Determine valid catalog of item IDs
+    catalog_ids: Set[int] = set()
+    if item_ids is not None:
+        catalog_ids |= {int(iid) for iid in item_ids}
+    if ts is not None:
+        catalog_ids |= {int(ts.to_raw_iid(inner_iid)) for inner_iid in ts.all_items()}
+    if popularity_model is not None:
+        catalog_ids |= set(popularity_model.get("known_items", set()))
+
+    if not catalog_ids:
+        return []
+
+    if candidate_items is not None:
+        pool_set: Set[int] = set()
+        for raw_iid in candidate_items:
+            try:
+                iid = int(raw_iid)
+            except (TypeError, ValueError):
+                continue
+            if iid in catalog_ids and iid not in rated_items:
+                pool_set.add(iid)
+        pool = sorted(pool_set)
+    else:
+        pool = sorted(catalog_ids - rated_items)
+
+    if not pool:
+        return []
+
+    # 1. Collaborative filtering scores over unseen valid candidates
+    collab_raw: Dict[int, float] = {}
+    if svd is not None and ts is not None:
+        collab_preds = get_top_n_predictions(
+            svd,
+            trainset=ts,
+            n=len(pool),
+            user_ids=[user_id],
+            candidate_items=pool,
+            exclude_rated=exclude_rated,
+        )
+        for iid, est in collab_preds.get(user_id, []):
+            collab_raw[iid] = est
+
+    # 2. Content-based scores (item-seeded or personalized user preference profile)
+    content_raw: Dict[int, float] = {}
+    if item_id is not None and sim_matrix is not None and item_ids is not None:
+        cont_recs = get_content_based_recommendations(
+            item_id=item_id,
+            sim_matrix=sim_matrix,
+            item_ids=item_ids,
+            n=len(pool) + len(rated_items) + 1,
+            exclude_items=rated_items,
+        )
+        pool_lookup = set(pool)
+        for iid, score in cont_recs:
+            if iid in pool_lookup:
+                content_raw[iid] = score
+    elif genre_matrix is not None and item_ids is not None and interactions:
+        cont_recs = get_user_content_recommendations(
+            user_interactions=interactions,
+            genre_matrix=genre_matrix,
+            item_ids=item_ids,
+            n=len(pool),
+            positive_threshold=positive_threshold,
+            exclude_rated=exclude_rated,
+            candidate_items=pool,
+        )
+        for iid, score in cont_recs:
+            content_raw[iid] = score
+
+    # Cold-start / missing-signal fallback to popularity baseline
+    if not collab_raw and not content_raw:
+        if popularity_model is not None:
+            pop_recs = get_popularity_recommendations(
+                popularity_model,
+                user_id=user_id,
+                trainset=ts,
+                n=n if mmr_lambda is None else max(n * 3, 30),
+                exclude_rated=exclude_rated,
+                candidate_items=pool,
+            )
+            if mmr_lambda is not None and sim_matrix is not None and item_ids is not None:
+                return mmr_rerank(
+                    pop_recs,
+                    sim_matrix=sim_matrix,
+                    item_ids=item_ids,
+                    n=n,
+                    lambda_param=mmr_lambda,
+                    known_item_ids=catalog_ids,
+                )
+            return pop_recs[:n]
+        return []
+
+    collab_norm = _normalize_score_dict(collab_raw)
+    content_norm = _normalize_score_dict(content_raw)
+
+    # 3. Combine normalized signals
+    hybrid_scores: Dict[int, float] = {}
+    all_candidates = sorted(set(collab_norm.keys()) | set(content_norm.keys()))
+
+    if strategy == "wrec":
+        rrf_k = 60.0
+        collab_ranks = {
+            iid: rank
+            for rank, (iid, _) in enumerate(
+                sorted(collab_norm.items(), key=lambda p: (-p[1], p[0])), start=1
+            )
+        }
+        content_ranks = {
+            iid: rank
+            for rank, (iid, _) in enumerate(
+                sorted(content_norm.items(), key=lambda p: (-p[1], p[0])), start=1
+            )
+        }
+        for iid in all_candidates:
+            score = 0.0
+            if iid in collab_ranks and alpha_val > 0.0:
+                score += alpha_val / (rrf_k + collab_ranks[iid])
+            if iid in content_ranks and (1.0 - alpha_val) > 0.0:
+                score += (1.0 - alpha_val) / (rrf_k + content_ranks[iid])
+            if score > 0.0:
+                hybrid_scores[iid] = score
+    else:
+        for iid in all_candidates:
+            c_score = collab_norm.get(iid, 0.0)
+            cont_score = content_norm.get(iid, 0.0)
+            if strategy == "alpha":
+                hybrid_scores[iid] = alpha_val * c_score + (1.0 - alpha_val) * cont_score
+            elif strategy == "ce":
+                if collab_norm and content_norm:
+                    hybrid_scores[iid] = 0.5 * c_score + 0.5 * cont_score
+                elif collab_norm:
+                    hybrid_scores[iid] = c_score
+                else:
+                    hybrid_scores[iid] = cont_score
+
+    sorted_items = sorted(hybrid_scores.items(), key=lambda pair: (-pair[1], pair[0]))
+
+    if mmr_lambda is not None and sim_matrix is not None and item_ids is not None:
+        pool_size = max(n * 3, 30)
+        return mmr_rerank(
+            sorted_items[:pool_size],
+            sim_matrix=sim_matrix,
+            item_ids=item_ids,
+            n=n,
+            lambda_param=mmr_lambda,
+            known_item_ids=catalog_ids,
+        )
+
     return sorted_items[:n]
 
 
-def train_hybrid_system(alpha=0.5, n_factors=50, n_epochs=20, **kwargs):
-    """Train hybrid system components.
-    
-    Parameters:
-    -----------
-    alpha : float
-        Collaborative weight (0-1)
-    n_factors : int
-        SVD n_factors
-    n_epochs : int
-        SVD n_epochs
-    **kwargs : additional arguments
-    
-    Returns:
-    --------
-    dict: Trained hybrid system components
-    """
-    # Train SVD model
-    from .collaborative import train_svd_model, get_top_n_predictions
-    svd, trainset = train_svd_model(n_factors=n_factors, n_epochs=n_epochs)
-    
-    # Compute content-based similarity
-    from .content_based import compute_content_similarity
-    sim_matrix, item_ids = compute_content_similarity()
-    
+def train_hybrid_system(
+    alpha: float = HYBRID_ALPHA,
+    n_factors: int = SVD_N_FACTORS,
+    n_epochs: int = SVD_N_EPOCHS,
+    lr_all: float = SVD_LR_ALL,
+    reg_all: float = SVD_REG_ALL,
+    random_state: int = SVD_RANDOM_STATE,
+    trainset=None,
+    data_path: Optional[str] = None,
+    item_path: Optional[str] = None,
+    weighting: str = HYBRID_WEIGHTING_STRATEGY,
+) -> Dict[str, Any]:
+    """Train collaborative SVD, content-based genre features, and popularity baseline."""
+    alpha_val, strategy = validate_hybrid_params(alpha, weighting)
+
+    if trainset is None:
+        loader = ML100KLoader(path=data_path)
+        trainset = loader.full_trainset
+
+    svd, trainset = train_svd_model(
+        trainset=trainset,
+        n_factors=n_factors,
+        n_epochs=n_epochs,
+        lr_all=lr_all,
+        reg_all=reg_all,
+        random_state=random_state,
+    )
+
+    resolved_item_path = item_path if item_path is not None else data_path
+    genre_matrix, sim_matrix, item_ids, titles, genre_names = compute_content_features(
+        path=resolved_item_path
+    )
+    popularity_model = fit_popularity_baseline(trainset=trainset)
+
     return {
-        'svd': svd,
-        'trainset': trainset,
-        'sim_matrix': sim_matrix,
-        'item_ids': item_ids,
-        'alpha': alpha
+        "svd": svd,
+        "trainset": trainset,
+        "genre_matrix": genre_matrix,
+        "sim_matrix": sim_matrix,
+        "item_ids": item_ids,
+        "titles": titles,
+        "genre_names": genre_names,
+        "popularity_model": popularity_model,
+        "alpha": alpha_val,
+        "weighting": strategy,
     }
 
 
-# Example usage
-if __name__ == '__main__':
+if __name__ == "__main__":
     print("Training hybrid system with alpha=0.5...")
-    hybrid_system = train_hybrid_system(alpha=0.5)
-    
-    print("
-Generating hybrid recommendations...")
+    system = train_hybrid_system(alpha=0.5)
+
+    print("\nGenerating hybrid recommendations...")
     recs = hybrid_recommendations(
-        user_id=1, 
-        item_id=None, 
-        sim_matrix=hybrid_system['sim_matrix'],
-        alpha=hybrid_system['alpha'],
-        n=5
+        user_id=1,
+        hybrid_system=system,
+        alpha=system["alpha"],
+        weighting=system["weighting"],
+        n=5,
     )
-    
-    print(f"Top-5 hybrid recommendations for user 1:")
-    for item_id, score in recs[:5]:
-        print(f"  Item {item_id}: hybrid score {score:.4f}")
+
+    print("Top-5 hybrid recommendations for user 1:")
+    for iid, score in recs[:5]:
+        print(f"  Item {iid}: hybrid score {score:.4f}")

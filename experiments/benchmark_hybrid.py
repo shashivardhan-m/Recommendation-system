@@ -16,7 +16,7 @@ from google import genai as google_genai
 
 print("Benchmark script initialized")
 # Configuration
-DATA_PATH = "experiments/ml-100k"
+DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "RecommendationSystems", "ml-100k")
 RESULT_PATH = "experiments/benchmark_results.png"
 WARM_THRESHOLD = 50
 COLD_THRESHOLD = 5
@@ -72,7 +72,7 @@ def train_svd(trainset):
 def build_tfidf(data):
     print("Building TF-IDF vectorizer...")
     item_data = {}
-    item_file = os.path.join("experiments", "ml-100k", "u.item")
+    item_file = os.path.join(DATA_PATH, "u.item")
     if os.path.exists(item_file):
         with open(item_file, "r", encoding="latin-1") as f:
             for line in f:

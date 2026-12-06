@@ -1,0 +1,31 @@
+{
+  "gemini_evaluation": {
+    "requested": true,
+    "status": "pending",
+    "budget": 0,
+    "max_api_cost_usd": 0.5,
+    "model": "gemini-2.5-flash",
+    "reason": "GOOGLE_API_KEY / GEMINI_API_KEY not configured",
+    "subset_size": 0,
+    "successful_only_metrics": null,
+    "end_to_end_metrics": null,
+    "subset_traditional_comparison": null
+  },
+  "telemetry": {
+    "total_requests": 0,
+    "live_successes": 0,
+    "cache_hits": 0,
+    "mock_successes": 0,
+    "fallbacks": 0,
+    "total_attempts": 0,
+    "mean_latency_seconds": 0.0,
+    "total_latency_seconds": 0.0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "thoughts_tokens": 0,
+    "total_tokens": 0,
+    "estimated_cost_usd": 0.0,
+    "models_used": {},
+    "failures_by_type": {}
+  }
+}

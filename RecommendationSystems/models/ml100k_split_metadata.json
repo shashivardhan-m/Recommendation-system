@@ -1,0 +1,157 @@
+{
+  "dataset": {
+    "name": "MovieLens 100K",
+    "source": "https://grouplens.org/datasets/movielens/100k/",
+    "license": "GroupLens Research License (University of Minnesota; research use only, no redistribution or commercial use without permission)",
+    "citation": "F. Maxwell Harper and Joseph A. Konstan. 2015. The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent Systems (TiiS) 5, 4, Article 19 (December 2015), 19 pages. DOI=http://dx.doi.org/10.1145/2827872",
+    "fingerprints": {
+      "u.data": {
+        "size_bytes": 1979173,
+        "sha256": "06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490"
+      },
+      "u.item": {
+        "size_bytes": 236344,
+        "sha256": "553841ebc7de3a0fd0d6b62a204ea30c1e651aacfb2814c7a6584ac52f2c5701"
+      },
+      "u.genre": {
+        "size_bytes": 202,
+        "sha256": "9757e0d3e6b298159a80dd48eaf938114690e911e39af97a76949ef1663610bb"
+      },
+      "u.user": {
+        "size_bytes": 22628,
+        "sha256": "f120e114da2e8cf314fd28f99417c94ae9ddf1cb6db8ce0e4b5995d40e90e62c"
+      },
+      "u.info": {
+        "size_bytes": 36,
+        "sha256": "5b0a40b2e47a729ee6203063f6dcf8790c2e63f5a18663e6ee318a72c5f3c27b"
+      },
+      "u.occupation": {
+        "size_bytes": 193,
+        "sha256": "cd5fbec9afe345d993a62fc7817df1a4a9079c4feb267b3118763b8fd942137d"
+      }
+    },
+    "integrity_report": {
+      "n_ratings": 100000,
+      "n_users": 943,
+      "n_items": 1682,
+      "rating_min": 1.0,
+      "rating_max": 5.0,
+      "positive_ratings_ge_4": 55375,
+      "duplicate_exact_rows": 0,
+      "duplicate_user_item_pairs": 0,
+      "min_ratings_per_user": 20,
+      "median_ratings_per_user": 65.0,
+      "max_ratings_per_user": 737,
+      "timestamp_min": 874724710,
+      "timestamp_max": 893286638,
+      "timestamp_min_utc": "1997-09-20T03:05:10+00:00",
+      "timestamp_max_utc": "1998-04-22T23:10:38+00:00",
+      "unmatched_item_count": 0,
+      "integrity_passed": true
+    }
+  },
+  "split_statistics": {
+    "protocol": "per_user_chronological_70_15_15",
+    "target_ratios": {
+      "train": 0.7,
+      "val": 0.15,
+      "test": 0.15
+    },
+    "actual_ratios": {
+      "train": 0.70042,
+      "val": 0.14979,
+      "test": 0.14979
+    },
+    "min_history_for_split": 5,
+    "insufficient_history_user_count": 0,
+    "insufficient_history_users": [],
+    "positive_relevance_threshold": 4.0,
+    "overlap_checks": {
+      "train_val_overlap": 0,
+      "train_test_overlap": 0,
+      "val_test_overlap": 0
+    },
+    "splits": {
+      "train": {
+        "n_ratings": 70042,
+        "n_users": 943,
+        "n_items": 1574,
+        "positive_ratings": 40832,
+        "positive_rate": 0.582965,
+        "timestamp_min": 874724710,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T03:05:10+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      },
+      "val": {
+        "n_ratings": 14979,
+        "n_users": 943,
+        "n_items": 1390,
+        "positive_ratings": 7411,
+        "positive_rate": 0.494759,
+        "timestamp_min": 874784095,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T19:34:55+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      },
+      "test": {
+        "n_ratings": 14979,
+        "n_users": 943,
+        "n_items": 1461,
+        "positive_ratings": 7132,
+        "positive_rate": 0.476133,
+        "timestamp_min": 874788388,
+        "timestamp_max": 893286638,
+        "timestamp_min_utc": "1997-09-20T20:46:28+00:00",
+        "timestamp_max_utc": "1998-04-22T23:10:38+00:00"
+      }
+    }
+  },
+  "configuration": {
+    "dataset_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/ml-100k",
+    "dataset_name": "MovieLens 100K",
+    "dataset_source": "https://grouplens.org/datasets/movielens/100k/",
+    "dataset_license": "GroupLens Research License (University of Minnesota; research use only, no redistribution or commercial use without permission)",
+    "dataset_citation": "F. Maxwell Harper and Joseph A. Konstan. 2015. The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent Systems (TiiS) 5, 4, Article 19 (December 2015), 19 pages. DOI=http://dx.doi.org/10.1145/2827872",
+    "svd_n_factors": 50,
+    "svd_n_epochs": 20,
+    "svd_lr_all": 0.005,
+    "svd_reg_all": 0.02,
+    "svd_random_state": 42,
+    "hybrid_alpha": 0.5,
+    "hybrid_weighting": "alpha",
+    "positive_rating_threshold": 4.0,
+    "split_ratios": [
+      0.7,
+      0.15,
+      0.15
+    ],
+    "min_history_for_split": 5,
+    "cold_start_levels": [
+      0,
+      1,
+      3,
+      5
+    ],
+    "mmr_lambda": 0.5,
+    "gemini_model": "gemini-2.5-flash",
+    "gemini_enabled": false,
+    "top_n": 10,
+    "cold_start_threshold": 3,
+    "eval_k": 10,
+    "model_save_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models",
+    "split_metadata_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models/ml100k_split_metadata.json"
+  },
+  "evaluation_metadata": {
+    "validation_tuning": {
+      "best_svd_params": {
+        "n_factors": 50,
+        "n_epochs": 20,
+        "reg_all": 0.02
+      },
+      "best_alpha": 0.75,
+      "n_val_users_evaluated": 100
+    },
+    "cold_start_eval_users": 50
+  }
+}
