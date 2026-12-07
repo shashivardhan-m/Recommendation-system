@@ -12,7 +12,7 @@
 Independent adversarial verification of the source tree (`55` Python files), Git history (`8` commits on `main` through `1ff3da5`), **all seven completed experimental result directories** (including the newly executed stratified `C = 100` live Gemini run in `gemini_randomized_v2/`), Django security controls, Docker WSGI execution, automated tests, remote GitHub Actions run `47795254898` (`4/4` passing), and documentation confirms that the recommendation codebase, mathematical metrics, statistical tests, and experimental evidence are **authentic, reproducible, and faithfully reported without synthetic inflation**.
 
 However, **`CONDITIONAL PASS`** (rather than `PASS`) is issued because two external security/production deployment blockers remain outside automated resolution:
-1. **Unconfirmed-Revoked Historical Git Credentials:** Commit `91770f8` introduced `2` exposed `AIza...` API literals into `RecommendationSystems/users/views.py` (inherited in `df0d688`'s tree before removal in `7611c4e`), requiring owner confirmation of key revocation and explicit authorization for `git-filter-repo` history cleanup.
+1. **Unconfirmed Server-Side Revocation of Previously Exposed Keys:** Pre-scrub Git history (`91770f8` / `df0d688`) exposed an `AIza...` Google API key literal in `RecommendationSystems/users/views.py`. While `git-filter-repo --replace-text` has now scrubbed all exposed key literals across rewritten Git history (`0` hits in `git rev-list --all`) and force-pushed cleanly, **server-side revocation in Google AI Studio / Cloud Console cannot be executed via CLI (`gcloud` absent) and remains UNCONFIRMED by the owner**.
 2. **Multi-Worker Production Operational Settings:** Rate limiting relies on `LocMemCache` (needs Redis for multi-worker Gunicorn), and TLS/HSTS flags remain env-gated (`4` default dev-HTTP `check --deploy` warnings).
 
 *(Note: Both remote CI and the stratified `C = 100` live Gemini `M6` experiment are now **resolved and verified**.)*
@@ -38,7 +38,7 @@ However, **`CONDITIONAL PASS`** (rather than `PASS`) is issued because two exter
 
 ## 4. Critical Issues
 
-1. **Historical Google API Keys Still Reachable in Git History (`91770f8`, `df0d688`):** Direct `git rev-list --all` audit verified commit `91770f8` added two 39-character `AIza...` keys in `RecommendationSystems/users/views.py` (inherited in `df0d688` before removal in `7611c4e`). Never assume revocation without explicit owner confirmation; `git-filter-repo` cleanup + force-push awaits owner approval.
+1. **Previously Exposed Credentials Now Scrubbed From Git History — Server-Side Revocation Unconfirmed:** Pre-scrub commits `91770f8` / `df0d688` contained `AIza...` literals in `RecommendationSystems/users/views.py`. Under owner authorization, `git-filter-repo --replace-text` scrubbed those literals across the entire rewritten Git history (`0` real secret hits across `git rev-list --all`). **Because `gcloud` is not available and Google AI Studio/Cloud Console access is restricted to the owner, server-side revocation of historical keys (and rotation of the `.env` key) remains UNCONFIRMED until performed by the owner.**
 
 ---
 
@@ -177,7 +177,7 @@ Deterministic training (`train_models.py --seed 42`) and smoke benchmarking (`ru
 
 ## 24. Unresolved Security Issues
 
-1. **Historical Exposed Credentials (`91770f8`, `df0d688`):** Must be revoked by owner and rewritten with `git-filter-repo` under explicit owner authorization.
+1. **Server-Side Revocation of Previously Exposed Keys (`91770f8` / `df0d688`):** Git history has been scrubbed via `git-filter-repo` (`0` secret hits remain in `git rev-list --all`), **but server-side revocation in Google AI Studio / Cloud Console requires owner sign-in and remains UNCONFIRMED**.
 2. **Production Rate Limiting & TLS Flags:** Requires Redis cache backend for multi-worker Gunicorn and production TLS/HSTS env activation.
 
 ---
@@ -190,8 +190,8 @@ Strong graduate admissions portfolio quality for MS AI/CS applications: demonstr
 
 ## 26. Exact Remaining Blockers
 
-1. Owner confirmation that exposed API keys from `91770f8` / `df0d688` have been revoked, plus explicit approval for `git-filter-repo` history cleanup (and rotation of the workspace key if chat transcripts are shared).
-2. Owner approval to push the completed `gemini_randomized_v2/` live results and updated documentation to `origin/main` (and decide later on `v1.0.0` release once critical security items clear).
+1. Owner confirmation in Google AI Studio / Google Cloud Console that the previously exposed historical key(s) (`91770f8` / `df0d688`, now scrubbed from Git history via `git-filter-repo`) have been revoked server-side, plus rotation of the `.env` session key if transcripts are shared.
+2. Optional: decide whether to tag `v1.0.0` once server-side key revocation is confirmed.
 
 ---
 
@@ -205,10 +205,10 @@ Strong graduate admissions portfolio quality for MS AI/CS applications: demonstr
 | **Experimental credibility** | **92 / 100** | `0` discrepancies between raw per-user CSVs and summaries across all 7 runs, separate E2E vs. live subsets, faithful preservation of negative results (`M6 < M4/M5` at both `C=20` and `C=100`, `M1 > A3` at `k=1`). |
 | **Statistical analysis** | **89 / 100** | Paired user-level bootstrap CIs (`n=2000`), paired $t$-tests, Wilcoxon signed-rank, Cohen's $d_z$, and Holm-Bonferroni correction across cohorts; small SciPy tie-handling version sensitivity noted. |
 | **Generative AI integration** | **88 / 100** | Official `google-genai` structured output, prompt-injection delimiters, SHA-256 cache, RPM/TPM `QuotaAwareScheduler`, model-specific pricing, exact fallback preserving pool integrity even against 14 `C=100` ID hallucinations; docked for `28%` `503`/validation fallback rate at `C=100`. |
-| **Security** | **76 / 100** | Strong runtime Django controls (PBKDF2, `@staff_required`, CSRF, isolation, SHA-256 pickle checks, `0` runtime CVEs, redacting JSON logs, non-root Gunicorn, `secret-scan` green); held at `76` due to unrevoked/unscrubbed historical keys in `91770f8`/`df0d688` and `LocMemCache` single-process default. |
+| **Security** | **82 / 100** | Strong runtime Django controls (PBKDF2, `@staff_required`, CSRF, isolation, SHA-256 pickle checks, `0` runtime CVEs, redacting JSON logs, non-root Gunicorn, `secret-scan` green) + historical Git secrets now scrubbed via `git-filter-repo` (`0` hits in `git rev-list --all`); held at `82` because server-side key revocation in Google AI Studio/Cloud Console remains unconfirmed and rate limiting uses single-process `LocMemCache` by default. |
 | **Automated testing** | **85 / 100** | `78/78` passing tests (`79%` statement coverage = `2,852 / 3,597`), covering ML, leakage, sampling, pricing/scheduler mocks, Django auth/CSRF/isolation; `benchmark_pipeline.py` coverage (`58%`) leaves headroom. |
 | **Reproducibility** | **92 / 100** | Deterministic seeds, SHA-256 dataset & model manifests, pinned `requirements-lock.txt`, Docker Gunicorn E2E verified, smoke benchmark verified, and green remote CI run `47795254898` (`4/4` jobs). |
 | **Documentation** | **91 / 100** | Concise `README.md` with verified DOIs, explicit taxonomy across all tracks, dual pricing clarity, honest negative results across `C=20`/`C=100`, and `0` broken links across active docs. |
 | **Graduate admissions portfolio readiness** | **90 / 100** | Demonstrates genuine scientific rigor, negative-result honesty, live stratified LLM evaluation under strict budget/quota constraints, and full-stack ML engineering; conditioned only on clearing historical Git credential revocation/cleanup. |
 
-**Final Verdict: `CONDITIONAL PASS`** — All core ML, statistical, live stratified `C=100` experimental, Docker, local CI, and remote GitHub Actions (`4/4`) checks are verified complete; upgrades to **`PASS`** once historical credentials in `91770f8`/`df0d688` are confirmed revoked & scrubbed via `git-filter-repo` and final updates are pushed.
+**Final Verdict: `CONDITIONAL PASS`** — All core ML, statistical, live stratified `C=100` experimental, Docker, local CI, `git-filter-repo` history scrub, and remote GitHub Actions (`4/4`) checks are complete; upgrades to **`PASS`** strictly once the owner confirms server-side revocation of the previously exposed API key(s) in Google AI Studio / Cloud Console.
