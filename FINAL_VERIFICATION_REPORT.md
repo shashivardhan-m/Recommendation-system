@@ -1,84 +1,212 @@
-# Independent Portfolio Verification Report
+# Independent Final Verification Report
 
 **Project:** *Evaluating LLM-Augmented Hybrid Recommendation Systems for Accuracy, Diversity and Cold-Start Performance*  
 **Review Date:** 2026-12-07  
-**Reviewer Role:** Skeptical Academic Reviewer (MS in AI / CS Admissions Portfolio Assessment)  
+**Reviewer Role:** Skeptical Academic & Engineering Reviewer (Fall 2027 MS AI/CS Admissions Audit)  
 **Final Verdict:** **`CONDITIONAL PASS`**
 
 ---
 
-## 1. Executive Verdict & Skeptical Assessment
+## 1. Executive Summary
 
-An independent, adversarial verification of the source code, saved raw CSV/JSON experimental outputs across **all seven** result directories, mathematical metrics, statistical hypothesis tests, Gemini API response logs, candidate-pool membership/uniqueness, data-leakage controls, cold-start fairness, academic references, Django security controls, Docker WSGI startup, and portfolio documentation confirms that the core engineering and empirical claims are **real, reproducible, mathematically consistent, and honestly reported without fabricated gains or marketing inflation**.
+Independent adversarial verification of the source tree (`55` Python files), Git history (`7` commits on `main` ending at `93ce032`), all seven saved experimental result directories, Django security controls, Docker WSGI execution, automated tests, and documentation confirms that the recommendation codebase, mathematical metrics, statistical tests, and experimental evidence are **authentic, reproducible, and faithfully reported without synthetic inflation**.
 
-Independent Python/SciPy recalculation directly from raw per-user CSV files (`per_user_metrics.csv`, `cold_start_results.csv`, `gemini_per_user_responses.json`) across all seven directories (`full_non_llm`, `per_user_v2`, `global_temporal`, `gemini_smoke_5`, `gemini_100`, `gemini_randomized_v2`, `smoke`) matched `summary_metrics.csv`, `confidence_intervals.json`, and `gemini_subset_summary.csv` with **`0` numerical discrepancies** (`max_diff = 0.00000000`). All paired `mean_diff`, Cohen's $d_z$, paired $t$-test, and parametric Holm-Bonferroni values matched raw data to `<1e-12` (minor `<0.006` differences on a subset of serialized `wilcoxon_pvalue_holm` entries stem solely from SciPy `1.15.3` vs `1.18.1` Wilcoxon tie/exact-mode transitions and leave every significance conclusion unchanged).
-
-This review issues **`CONDITIONAL PASS`** (rather than unconditional `PASS`) for **four concrete unresolved blockers**:
-1. **Unrevoked / Unscrubbed Historical Credentials in Git History:** Prior scans of Git commits `91770f8` and `df0d688` identified real Google `AIza...` API credentials in `RecommendationSystems/users/views.py`. Because `.git` is absent in this restored directory snapshot, history cleanup remains pending. **These credentials must NOT be assumed revoked** until the owner confirms revocation in Google Cloud Console / AI Studio and approves the `git-filter-repo` procedure in [`SECURITY.md`](SECURITY.md).
-2. **Remote GitHub Actions Failure & Unpushed Local Fixes (`2026-12-07`):** Local checks inside an isolated Python `3.12.9` venv passed (`python -m compileall -q .`, `ruff check .` = `0` errors after fixing `experiments/benchmark_hybrid.py`, `pip check` clean, `pip-audit -r requirements-lock.txt` = `0` CVEs across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`, `pytest --cov` = **`78 passed, 1 warning`**, **`79%` statement coverage = `2,853 / 3,597` statements**, `manage.py check` = `0` issues, `makemigrations --check --dry-run` clean, and Gunicorn Docker build/E2E passed). **However, remote GitHub Actions run `47774114371` (`sha=d67b89e`, `2026-12-07T07:43:12Z`) FAILED remotely** (`dependency-vulnerability-scan` and `quality-and-tests` Ruff lint checks), and local fixes remain unpushed (`.git` absent locally). Remote CI cannot be claimed passing.
-3. **Stratified `C = 100` Live Gemini Run (`M6`) Pending API Key:** The remediated stratified cohort [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) (`N = 100`, `4` history-length quartiles, validation-frozen `C = 100, λ = 0.50`, `Candidate Recall@100 = 0.2011`) completed `M4` and `M5` baselines, while live `M6` remains `pending` (`GOOGLE_API_KEY` missing in this workspace snapshot).
-4. **Remaining Production Deployment Caveats:** [`Dockerfile`](Dockerfile) runs non-root `gunicorn` (`25.3.0`) WSGI (`200 OK` verified), while rate limiting still uses single-process `LocMemCache` unless configured with Redis, and TLS/HSTS env flags remain off by default (`4` warnings: `W004, W008, W012, W016`; `W005, W021` when HSTS subdomains/preload unset).
+However, **`CONDITIONAL PASS`** (rather than `PASS`) is issued because four concrete external/deployment blockers remain unresolved without owner intervention:
+1. **Unconfirmed-Revoked Historical Git Credentials:** Commit `91770f8` introduced `2` exposed `AIza...` API literals into `RecommendationSystems/users/views.py` (inherited in `df0d688`'s tree before removal in `7611c4e`), requiring owner confirmation of key revocation and explicit authorization for `git-filter-repo` history cleanup.
+2. **Pending `M6` Live Execution in `gemini_randomized_v2/`:** `GOOGLE_API_KEY` / `GEMINI_API_KEY` is not configured in the workspace environment, keeping `M6` in `pending` status on the stratified `C = 100` cohort (`M4` and `M5` baselines completed).
+3. **Remote CI Matrix Push Pending:** Remote GitHub Actions run `47790694512` (`93ce032`) passed `dependency-vulnerability-scan`, `secret-scan`, `quality-and-tests (3.12)`, and `quality-and-tests (3.13)`, while `quality-and-tests (3.11)` failed at `Install dependencies` (`Django>=6.0.8` requires Python ≥ 3.12). Python `3.11` has now been removed from [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`>=3.12,<3.14` in [`pyproject.toml`](pyproject.toml)), pending owner approval to push.
+4. **Multi-Worker Production Operational Settings:** Rate limiting relies on `LocMemCache` (needs Redis for multi-worker Gunicorn), and TLS/HSTS flags remain env-gated (`4` default dev-HTTP `check --deploy` warnings).
 
 ---
 
-## 2. Independent Numerical & Statistical Verification (Raw Artifact Recalculation)
+## 2. Project Architecture
 
-Recomputing summary means, medians, P95 latencies, paired `mean_diff`, Cohen's $d_z = \bar{d}/s_d$, paired $t$-tests, Wilcoxon signed-rank tests, and per-metric Holm-Bonferroni corrections directly from `per_user_metrics.csv` across all 7 saved directories yielded:
-
-| Run Directory | Track & Split | Cohort ($N$) | Summary CSV Mismatches | Max Abs Diff | CI Mean/Bound Mismatches | Parametric (`mean_diff`, $d_z$, $t_{\text{Holm}}$) Mismatches |
-|---|---|---:|---:|---:|---:|---:|
-| [`full_non_llm/`](RecommendationSystems/experiments/results/full_non_llm/) | Original Per-User (`C=20, λ=0.3`) | `887` (`M1..M5`) | `0` | `0.00000000` | `0` | `0` |
-| [`per_user_v2/`](RecommendationSystems/experiments/results/per_user_v2/) | Improved Per-User (`C=100, λ=0.5`) | `887` (`M1..M5`) | `0` | `0.00000000` | `0` | `0` |
-| [`global_temporal/`](RecommendationSystems/experiments/results/global_temporal/) | Global Wall-Clock (`C=50, λ=0.7`) | `212` (`M1..M5`) | `0` | `0.00000000` | `0` | `0` |
-| [`gemini_smoke_5/`](RecommendationSystems/experiments/results/gemini_smoke_5/) | Gemini Smoke (`C=20, λ=0.3`) | `5` (`M4, M5, M6`) | `0` | `0.00000000` | `0` | `0` |
-| [`gemini_100/`](RecommendationSystems/experiments/results/gemini_100/) | Legacy Gemini (`first_sorted`, `C=20`) | `100` E2E / `86` Live | `0` | `0.00000000` | `0` | `0` |
-| [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) | Stratified Gemini (`C=100, λ=0.5`) | `100` (`M4, M5`; `M6` pending) | `0` | `0.00000000` | `0` | `0` |
-| [`smoke/`](RecommendationSystems/experiments/results/smoke/) | Smoke Reference (`C=20, λ=0.3`) | `25` (`M1..M5`) | `0` | `0.00000000` | `0` | `0` |
-
-*Statistical test note:* Parametric paired `t`-tests, Cohen's $d_z$, and `t_pvalue_holm` matched across 100% of rows; minor `<0.006` variations on a subset of serialized `wilcoxon_pvalue_holm` entries (e.g., `per_user_v2` `M4->M5` `map@10` `0.2550` vs `0.2490`, `gemini_randomized_v2` `ndcg@10` `0.1020` vs `0.1086`) reflect `scipy 1.15.3` vs `scipy 1.18.1` Wilcoxon tie/exact-mode selection and CSV float formatting, altering zero significance outcomes.
-
-### Verified Key Metrics & Comparisons
-- **Original (`full_non_llm/`, `N=887`):** `M1` `NDCG@10=0.0443` / `ILD=0.7581`; `M2` `0.0439` (`RMSE=1.0049, MAE=0.7986`); `M3` `0.0208` (`Cov=26.93%`); `M4` `0.0519` / `ILD=0.3987` (`CandR@20=0.0763`); `M5` `0.0535` / `ILD=0.5221` (`3.162 ms`).
-- **Improved (`per_user_v2/`, `N=887`, `C=100, λ=0.50`):** `Candidate Recall@100=0.2099`, lifting `M5` to `NDCG@10=0.0557`, `P@10=0.0445`, `HR@10=0.2943`, `ILD@10=0.6214` at `3.604 ms` (`M4->M5 P@10 p_w_holm=0.0371`).
-- **Global Temporal (`global_temporal/`, `N=212`, `73.1%` cold users):** `M2 RMSE=1.0411 / MAE=0.8335`; `M1` `NDCG@10=0.1875`; `M4` `0.1792`; `M5` `0.1901` (`M4->M5 p_w_holm=0.00077`).
-- **Cold-Start (`per_user_v2/`, `N=100`, `obs ∪ val` excluded):** At `k=5`, `A3: Adaptive-Hybrid` achieves `P@10=0.0410`, `R@10=0.0504`, `HR@10=0.3200`, `NDCG@10=0.0461`, `ILD@10=0.5194` (while `M1` remains `NDCG@10=0.0491`, beating `A3` significantly at `k=1`, `p_w_holm=0.0134`, and tied at `k ∈ {3, 5}`, `p_w_holm >= 0.15`).
+- **ML & Experimentation Core** ([`RecommendationSystems/recommendation/`](RecommendationSystems/recommendation/), [`RecommendationSystems/experiments/`](RecommendationSystems/experiments/)): Implements Bayesian Popularity (`M1`), Surprise SVD + ridge user fold-in (`M2`), 19-Genre Content Filtering (`M3`), Min-Max Weighted Hybrid (`M4`), Greedy MMR (`M5`), Structured `google-genai` Gemini Reranker (`M6`), History-Weighted Adaptive Cold-Start (`A1`–`A3`), order-aware IR metrics, bootstrap CIs, and Holm-Bonferroni tests.
+- **Django Web Layer** ([`RecommendationSystems/users/`](RecommendationSystems/users/), [`RecommendationSystems/admins/`](RecommendationSystems/admins/), [`RecommendationSystems/Recommendation_Systems/`](RecommendationSystems/Recommendation_Systems/)): Staff-moderated registration, PBKDF2 auth, MovieLens search/rating across 1,682 films, strict MovieLens ID vs. Django user isolation, PDF report export, SHA-256 artifact checksum verification, secret-redacting structured logging, and an interactive `/research/` evaluation dashboard.
 
 ---
 
-## 3. Gemini Response Authenticity, Pool Membership, Leakage & Pricing
+## 3. Verified Strengths
 
-Direct inspection of raw JSON response logs, telemetry files, [`gemini_reranker.py`](RecommendationSystems/recommendation/gemini_reranker.py), [`evaluator.py`](RecommendationSystems/recommendation/evaluator.py), and [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py) verified:
-
-1. **Authenticity & Labels:**
-   - `gemini_smoke_5`: `5/5` `source="gemini_live"`, `0` fallbacks, `0` mocks, `0` cache hits, `4/5` lists reordered from `M4`, `0` invalid permutations or duplicates.
-   - `gemini_100`: `86/100` `source="gemini_live"` (`78/86` reordered from `M4`) and `14/100` `source="fallback"` (`is_fallback=True`, `error_type="rate_limit"`, `429 RESOURCE_EXHAUSTED` after `3` retries), `0` mocks, `0` cache hits. For all `14` fallback users, `reranked_ranking == original_ranking`, token counts equal `0`, cost equals `$0.0`, and `M6` metrics equal `M4` metrics with `0.0` discrepancy.
-2. **Candidate Pool Membership & Uniqueness:** `evaluator.py` enforces `_dedupe_ordered` on every metric; `100%` of `gemini_smoke_5` and `gemini_100` lists satisfy `set(reranked) == set(original)` with length `20` and `0` duplicates. `M5` and `M6` operate on `M4`'s exact `candidate_pools_m4[u]` and identical held-out targets.
-3. **Sampling Bias & Incomparability Proven Quantitatively:** In `gemini_100` (`first_sorted`, `user_id 1..104`), `M4` scores **`NDCG@10 = 0.077505`** versus **`0.048605`** on the remaining `787` users (`59.5%` higher baseline). Horizontal cross-population comparisons (e.g., `gemini_100` `M6` `0.0739` vs. `full_non_llm` `M4` `0.0519`, or `global_temporal` `M1` `0.1875` vs. `per_user` `0.0443`) are invalid. Stratified `gemini_randomized_v2` (`seed=42`, `4` quartiles) restores population alignment (`M4 NDCG@10 = 0.0524` vs. population `0.0519`).
-4. **Negative Accuracy & Trade-Offs:** Within paired `gemini_100`, `M6` shows **zero statistically demonstrated accuracy advantage** over `M4` or `M5` (`M6_e2e NDCG@10=0.0739` vs `M4=0.0775`, `M5=0.0801`; `M6_succ=0.0773` vs `M4=0.0815`, `M5=0.0840`; all Holm accuracy $p \ge 0.17$), achieves half the genre diversity gain of deterministic MMR (`M6_e2e ILD@10=0.4775` vs `M5=0.5378`, $p_t = 1.75 \times 10^{-15}$), at **`~936x` higher latency** (`2744.14 ms` vs `2.93 ms`) and `14.0%` Free-Tier fallback failure.
-5. **Pricing Accounting Corrected:** Legacy telemetry in `gemini_100/` (`$0.048142`) and `gemini_smoke_5/` (`$0.002714`) applied pre-correction defaults (`$0.15/$0.60` per 1M). Under verified [`config.py`](RecommendationSystems/recommendation/config.py#L112-L156) Paid Tier `gemini-3.5-flash-lite` rates (`$0.30` input / `$2.50` output per 1M), Paid Tier equivalents are **`$0.116826`** (`gemini_100`) and **`$0.006600`** (`gemini_smoke_5`), while actual Free Tier billed cost is **`$0.00`**.
-6. **Leakage & Cold-Start Fairness:** Per-user splits have `0` `(user_id, item_id)` overlap across train/val/test, and `global_temporal` eliminates cross-user temporal overlap (`max(train.ts) < min(val.ts) < min(test.ts)`). Cold-start assertions verify `obs_ids.isdisjoint(all_hidden_u)` and `prompt_ids.issubset(obs_ids)`. Residual symmetric caveat: `benchmark_pipeline.py:631` keeps hidden `train_df[k_obs:]` in the candidate pool (`obs ∪ val` excluded) identically across all 8 methods so `test_df` targets are never peeked.
+- Zero discrepancies (`max_diff = 0.00000000`) between raw `per_user_metrics.csv` and `summary_metrics.csv` / `confidence_intervals.json` across all 7 saved result directories.
+- Honest retention of negative results (`M3 < M1`, `M4` diversity collapse vs. `M2`, `M6 < M4/M5` accuracy, and `M1 > A3` at cold-start `k_obs = 1`).
+- Strict data-leakage assertions (`_validate_user_preferences_no_leakage`, `obs_ids.isdisjoint(all_hidden_u)`) plus supplementary strict global wall-clock temporal split (`global_temporal/`).
+- Remediation of `gemini_100` selection bias (`first_sorted` `user_id 1..104`) and pool constraint (`C=20`) via 4-quartile stratified sampling (`gemini_randomized_v2/`, `C = 100`, `λ = 0.50`) and model-specific pricing/quota telemetry.
+- Zero runtime CVEs in `requirements-lock.txt`, zero Ruff lint findings, `78/78` passing tests (`79%` statement coverage), and verified non-root Gunicorn Docker container execution.
 
 ---
 
-## 4. Documentation, Links, References & Execution Evidence
+## 4. Critical Issues
 
-### 4.1 Documentation Audit & Fixes Applied (`2026-12-07`)
-- **Fixed Links & Line Anchors:** Verified 0 broken links/TOC anchors across [`README.md`](README.md) and active docs; fixed wrong line anchor in [`README.md`](README.md) (`services.py#L210-L248` -> [`services.py#L290-L303`](RecommendationSystems/users/services.py#L290-L303)) and self-reference [`config.py#L112-L156`](RecommendationSystems/recommendation/config.py#L112-L156).
-- **Fixed Model, SDK, Test & Pricing Consistency:** Updated stale `Gemini 2.5 Flash` prose to `gemini-3.5-flash-lite`, updated SDK reference to `google-genai==3.7.0`, harmonized test counts (**`78 passed, 1 warning`**, **`79%` statement coverage**), deploy warnings (`4` defaults), and dual Free Tier / Paid Tier equivalent pricing across [`README.md`](README.md), [`EXPERIMENT_RESULTS.md`](EXPERIMENT_RESULTS.md), [`GEMINI_INTEGRATION.md`](GEMINI_INTEGRATION.md), and [`REPRODUCIBILITY.md`](REPRODUCIBILITY.md). Removed verbose repetition and unsupported claims in [`README.md`](README.md) without describing the work as published research.
-- **Verified Academic References:** Confirmed [`ml-100k/README`](RecommendationSystems/ml-100k/README) citations and verified DOIs for Harper & Konstan (2015, `10.1145/2827872`), Herlocker et al. (1999, `10.1145/312624.312682`), Koren et al. (2009, `10.1109/MC.2009.263`), Carbonell & Goldstein (1998, `10.1145/290941.291025`), and Hug (2020, `10.21105/joss.02174`).
-
-### 4.2 Observed Local & Container Execution Evidence (`2026-12-07`)
-- **CI Suite (Python `3.12.9` clean venv):** `python -m compileall -q .` -> exit `0`; `ruff check .` -> `All checks passed!`; `pip check` -> clean; `pip-audit -r requirements-lock.txt` -> `No known vulnerabilities found`; `DJANGO_DEBUG=False python manage.py check` -> `0 issues`; `DJANGO_DEBUG=False python manage.py check --deploy` -> `4` default non-TLS warnings (`W004, W008, W012, W016`); `python manage.py makemigrations --check --dry-run` -> `No changes detected`; `pytest --cov` -> **`78 passed, 1 warning`** (`79%` coverage = `2,853 / 3,597` statements).
-- **Docker Build & In-Container E2E (`gunicorn 25.3.0`):** `docker build -t recsys-ci-verify:latest .` -> `13/13` steps passed; container verified HTTP `200` on `/` and `/research/` via Gunicorn (`Server: gunicorn`), `load_ml100k(verify=True)`, SHA-256 model loading, Django auth login, hybrid recommendations, and deterministic Gemini fallback without credentials.
-- **Reproducibility:** `scripts/train_models.py --seed 42` + 10-user smoke benchmark `run_benchmark.py --seed 42` exited `0` deterministically.
+1. **Historical Google API Keys Still Reachable in Git History (`91770f8`, `df0d688`):** Direct `git rev-list --all` audit verified commit `91770f8` added two 39-character `AIza...` keys in `RecommendationSystems/users/views.py` (inherited in `df0d688` before removal in `7611c4e`). Never assume revocation without explicit owner confirmation; `git-filter-repo` cleanup + force-push awaits owner approval.
 
 ---
 
-## 5. Final Admissions-Committee Assessment & Upgrade Conditions
+## 5. High-Priority Issues
 
-For an MS in AI/CS admissions review, the repository now demonstrates **credible scientific methodology, rigorous leakage/statistical discipline, negative-result honesty, and solid ML systems engineering** rather than hype or inflated claims.
+1. **Remote GitHub Actions Status on `93ce032`:** Run [`47790694512`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47790694512) failed overall because `quality-and-tests (3.11)` failed to install `Django>=6.0.8` (which requires Python ≥ 3.12). Although `.github/workflows/ci.yml` and `pyproject.toml` are now fixed locally to `>=3.12`, remote CI awaits an authorized push to verify an all-green workflow.
+2. **Stratified `C = 100` Live Gemini Evaluation (`M6`) Blocked by Missing Key:** No `.env` file or `GOOGLE_API_KEY` / `GEMINI_API_KEY` is configured locally, leaving live `M6` pending in [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/).
 
-**Final Verdict: `CONDITIONAL PASS`** — Upgradeable to **`PASS`** when:
-1. The repository owner confirms revocation of the exposed API keys in Git commits `91770f8` and `df0d688` and completes `git-filter-repo` history cleanup ([`SECURITY.md`](SECURITY.md)).
-2. The local lint (`experiments/benchmark_hybrid.py`) and lockfile (`requirements-lock.txt`) fixes are pushed and observed passing on remote GitHub Actions (`quality-and-tests`, `dependency-vulnerability-scan`, `secret-scan`).
-3. Optional: live `M6` is executed on stratified [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) (`C = 100`) once a valid `GOOGLE_API_KEY` is supplied.
+---
+
+## 6. Medium-Priority Issues
+
+1. **Single-Process Rate-Limit Cache (`LocMemCache`):** [`Dockerfile`](Dockerfile) launches `gunicorn --workers 2`, where per-worker `LocMemCache` divides effective limits across workers until switched to shared Redis in production.
+2. **Symmetric `train_df[k_obs:]` Presence in Cold-Start Candidate Pool (`benchmark_pipeline.py:631`):** `excluded_pool_ids = obs_ids | val_ids_u` leaves hidden future training items in the candidate pool so `test_df` is never touched; while fair across all 8 compared models, slots landing on hidden `train[k_obs:]` score zero against `test_df`.
+3. **Coarse 19-Genre Content Features:** MovieLens 100K provides binary genre bits without synopses, tags, or dense semantic embeddings, constraining `M3` (`NDCG@10 = 0.0208`) and zero-shot `M6` context.
+
+---
+
+## 7. Low-Priority Issues
+
+1. **Default Non-TLS `check --deploy` Warnings (`4` warnings):** `W004, W008, W012, W016` trigger cleanly whenever `DJANGO_DEBUG=False` is evaluated with local non-HTTPS defaults (`W005, W021` remain unless HSTS subdomains/preload are explicitly enabled).
+2. **Legacy Historical Pre-Correction Pricing & Archive Snapshot:** Pre-remediation `gemini_100` (`$0.048142`) and `gemini_smoke_5` (`$0.002714`) JSON telemetry computed costs using `$0.15/$0.60` defaults rather than verified `$0.30/$2.50` Paid Tier rates (`$0.116826` and `$0.006600` Paid Tier equivalents / `$0.00` Free Tier), and archival [`AUDIT_REPORT.md`](AUDIT_REPORT.md) retains pre-refactor line links. Both are transparently qualified across active docs.
+
+---
+
+## 8. Actual Test Execution Results
+
+Executed `2026-12-07` in an isolated Python `3.12.9` venv (`requirements-dev.txt`) with `DJANGO_SECRET_KEY=ci-ephemeral-testing-key GEMINI_ENABLED=False`:
+- **Command:** `pytest --cov --cov-report=term-missing`
+- **Outcome:** **`78 passed, 1 warning in 85.37s (0:01:25)`** (`0` failed, `0` skipped; `1` SciPy `RuntimeWarning` in `test_bootstrap_ci_cohens_dz_and_holm_bonferroni`) across `users/tests.py` (`14`), `admins/tests.py` (`3`), `test_dataset_pipeline.py` (`15`), `test_gemini_reranker.py` (`13`), `test_metrics_and_statistics.py` (`5`), `test_mlops_reproducibility.py` (`9`), and `test_recommendation.py` (`19`).
+
+---
+
+## 9. Actual Coverage Results
+
+- **`pytest-cov` (`pyproject.toml` source scope across `recommendation`, `users`, `admins`, `Recommendation_Systems`):** **`79%` statement coverage (`2,854 / 3,597` statements; `743` missed)**.
+- Key modules: `security.py` `91%`, `settings.py` `88%`, `admins/views.py` `91%`, `artifact_versioning.py` `91%`, `data_loader.py` `87%`, `evaluator.py` `88%`, `diversity.py` `87%`, `statistics.py` `88%`, `collaborative.py` `85%`, `hybrid.py` `77%`, `gemini_reranker.py` `76%`, `users/services.py` `81%`, `users/views.py` `78%`.
+
+---
+
+## 10. Actual Dependency Audit Results
+
+- **`pip check`:** `No broken requirements found.` (`exit 0`).
+- **`pip-audit -r requirements-lock.txt`:** `No known vulnerabilities found` (`exit 0`) across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`, `google-genai==3.7.0`, `numpy==2.5.5`, `pandas==2.3.3`, `pydantic==2.14.4`, `scikit-learn==1.9.1`, `scikit-surprise==1.1.5`, `scipy==1.18.1`, `matplotlib==3.11.2`, and `xhtml2pdf==0.2.29`.
+
+---
+
+## 11. Actual Django Security Results
+
+- **Checks (`2026-12-07`):** `python -m compileall -q RecommendationSystems experiments` -> exit `0`; `ruff check .` -> `All checks passed!`; `DJANGO_DEBUG=False python manage.py check` -> `0` issues; `DJANGO_DEBUG=False python manage.py check --deploy` -> `4` default non-TLS warnings (`W004, W008, W012, W016`); `python manage.py makemigrations --check --dry-run` -> `No changes detected`; `python manage.py migrate --noinput` -> all `23` migrations cleanly applied.
+- **Verified Hardening:** PBKDF2 hashing + validators, active user gating, `@staff_required` (`403` tested), `@require_POST` + CSRF across state-changing endpoints, strict `request.user` query scoping, `validate_movielens_user_id(..., user_source="movielens")` separation from Django `auth_user.id`, SHA-256 verification before `pickle.load`, secret-redacting JSON logs, and `HEAD`/`secret-scan` clean.
+
+---
+
+## 12. Actual Docker Verification Results
+
+- **Build & Startup:** `docker build -t recsys-phase6:latest .` (`python:3.12-slim`) succeeded cleanly (`13/13` steps): `pip check` clean, dataset verified, `manage.py check`/`migrate`/`collectstatic`, `scripts/train_models.py --seed 42`, non-root `appuser`, `gunicorn 25.3.0` (`2` workers / `4` threads).
+- **Runtime & Interactive E2E (`IN_CONTAINER_E2E_VERIFIED: 200 403 5 fallback True 200`):** Verified `/` and `/research/` HTTP `200` with `Server: gunicorn`, `/app/.env` absent, `load_ml100k(verify=True)` (`100,000` ratings), authenticated `Client` `/UserHome/` (`200`), non-staff `/AdminHome/` (`403`), `hybrid` top-5 generation, deterministic `gemini` fallback without API key (`source="fallback"`, `fallback_used=True`), and graceful invalid `demo_user_id="99999"` POST handling (`200`). Temporary container & image cleaned up afterwards.
+
+---
+
+## 13. Actual GitHub Actions Status
+
+- **Run `47774114371` (`d67b89e`):** Failed on legacy lockfile CVEs (`pip-audit`) and `experiments/benchmark_hybrid.py` (`ruff`).
+- **Run [`47790694512`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47790694512) (`93ce032`):** `dependency-vulnerability-scan` -> **`success`**; `secret-scan` -> **`success`**; `quality-and-tests (3.12)` -> **`success`**; `quality-and-tests (3.13)` -> **`success`**; `quality-and-tests (3.11)` -> **`failure`** (`Install dependencies`: `Django>=6.0.8` requires Python ≥ 3.12). The `.github/workflows/ci.yml` matrix update dropping `"3.11"` awaits push approval.
+
+---
+
+## 14. Dataset Integrity Assessment
+
+- Verified `RecommendationSystems/scripts/setup_dataset.py --verify-only --json`: `100,000` ratings, `943` users, `1,682` movies, all `19` genre columns parsed cleanly, `0` nulls/duplicates, and SHA-256 digests (`u.data` `06416e59...`, `u.item` `553841eb...`, `u.genre` `9757e0d3...`, etc.) validated across runtime loading and training manifests.
+
+---
+
+## 15. Data Leakage Assessment
+
+- Per-user chronological `70/15/15` split (`70,042 / 14,979 / 14,979`) has `0` `(user_id, item_id)` overlap; `global_temporal` eliminates cross-user wall-clock overlap (`train <= 1998-02-09`, `test >= 1998-03-27`); cold-start tests assert `obs_ids.isdisjoint(all_hidden_u)` across SVD, popularity, content, hybrid, and Gemini prompts (`_validate_user_preferences_no_leakage`). Residual: per-user splitting naturally allows cross-user global time overlap (explicitly quantified via `global_temporal` `RMSE: 1.0049 -> 1.0411`).
+
+---
+
+## 16. Algorithm Correctness Assessment
+
+- Verified source implementations and tests for `M1` Bayesian Popularity (`damping=10.0`), `M2` `surprise.SVD` + ridge user fold-in, `M3` 19-D multi-hot cosine filtering, `M4` min-max normalized weighted fusion (`α=0.75`) + popularity fallback, `M5` duplicate-free greedy MMR, `M6` structured permutation-validated Gemini reranking, and `A1`–`A3` history-gated cold-start models.
+
+---
+
+## 17. Traditional Benchmark Verification
+
+Recalculating every metric from `per_user_metrics.csv` across `full_non_llm/` (`N=887, C=20, λ=0.3`), `per_user_v2/` (`N=887, C=100, λ=0.5`), `global_temporal/` (`N=212, C=50, λ=0.7`), and `smoke/` (`N=25`) produced **`0` summary mismatches (`max_diff = 0.00000000`)** and **`0` CI mean/bound mismatches**. Re-running `train_models.py --seed 42` + 10-user smoke benchmark in Python `3.12.9` reproduced deterministic `Candidate Recall@20 = 0.1660` and `M2 RMSE = 1.0764 / MAE = 0.8531`.
+
+---
+
+## 18. Gemini Experiment Verification
+
+- **`gemini_smoke_5/` (`N=5`, `C=20`):** `5/5` `gemini_live`, `0` fallbacks, `0` mocks, `4/5` lists reordered, `0` invalid permutations (`NDCG@10`: `M4=0.1953`, `M5=0.1895`, `M6=0.1851`).
+- **`gemini_100/` (`N=100`, `first_sorted` `user_ids 1..104`, `C=20`):** `86/100` `gemini_live` (`78/86` reordered), `14/100` `fallback` (`rate_limit` `429`), `0` mocks, `0` cache hits, `0` invalid permutations, fallback metrics identical to `M4` (`0.0` diff). `M6` showed **zero accuracy gain** (`M6_e2e NDCG@10=0.0739` vs. `M4=0.0775` / `M5=0.0801`; `M6_succ=0.0773` vs. `M4=0.0815` / `M5=0.0840`, all Holm $p \ge 0.17$).
+- **`gemini_randomized_v2/` (`N=100`, `stratified_random` `4` quartiles `seed=42`, `C=100, λ=0.50`):** Resolves `gemini_100` selection bias (`M4 NDCG@10 = 0.0524` vs. full-cohort `0.0519`); `M4`/`M5` completed (`Candidate Recall@100 = 0.2011`), `M6` pending `GOOGLE_API_KEY`.
+
+---
+
+## 19. Statistical Analysis Verification
+
+All paired `mean_diff`, Cohen's $d_z$, paired $t$-tests, and parametric Holm-Bonferroni corrections (`t_pvalue_holm`) matched raw `per_user_metrics.csv` (`0` mismatches). Minor `<0.006` variations on a subset of serialized `wilcoxon_pvalue_holm` fields stem from SciPy `1.15.3` vs. `1.18.1` tie/exact-mode switching and leave all significance verdicts identical.
+
+---
+
+## 20. API Cost and Latency Verification
+
+- `M1`–`M5` execute in `0.08–4.62 ms/user` at `$0.00` external cost.
+- `gemini_100` `M6` incurred `2,744.14 ms` mean E2E latency (`~936x` slower than `M5`'s `2.93 ms`), `273,546` tokens (`257,745` prompt + `15,801` completion), `$0.048142` legacy pre-correction estimate (`$0.15/$0.60`), **`$0.116826` verified Paid Tier equivalent** (`$0.30/$2.50` per 1M), and **`$0.00` actual Free Tier billed cost** (`gemini_smoke_5`: `$0.002714` legacy / `$0.006600` Paid Tier eq. / `$0.00` Free Tier).
+
+---
+
+## 21. Reproducibility Assessment
+
+Deterministic training (`train_models.py --seed 42`) and smoke benchmarking (`run_benchmark.py --seed 42`) ran cleanly offline in Python `3.12.9` with SHA-256 dataset/model manifests (`0` split overlaps) and full Docker reproducibility (`python:3.12-slim`). Full `887`-user reruns follow the documented `per_user_v2` / `global_temporal` CLI invocations.
+
+---
+
+## 22. Documentation Accuracy Assessment
+
+`README.md` (`206` lines), `FINAL_VERIFICATION_REPORT.md`, `SECURITY.md`, `REPRODUCIBILITY.md`, `LIMITATIONS.md`, `EXPERIMENT_RESULTS.md`, `GEMINI_INTEGRATION.md`, and `CHANGELOG.md` are mutually consistent on metrics, pricing basis, test counts (`78 passed`), coverage (`79%`), warning counts (`4` default), verified DOIs, and negative results, with zero broken anchors/paths across active docs.
+
+---
+
+## 23. Remaining Research Limitations
+
+1. Coarse 19-binary-genre MovieLens features (`M3` `NDCG@10 = 0.0208`).
+2. `global_temporal` places `73.1%` cold users into the future split; cold-start `A3` trails `M1` at `k_obs = 1` (`p_w_holm = 0.0134`) and ties `M1` statistically at `k ∈ {3, 5}`.
+3. Live `M6` on stratified `C = 100` (`gemini_randomized_v2/`) awaits a funded/free-tier `GOOGLE_API_KEY`.
+
+---
+
+## 24. Unresolved Security Issues
+
+1. **Historical Exposed Credentials (`91770f8`, `df0d688`):** Must be revoked by owner and rewritten with `git-filter-repo` under explicit owner authorization.
+2. **Production Rate Limiting & TLS Flags:** Requires Redis cache backend for multi-worker Gunicorn and production TLS/HSTS env activation.
+
+---
+
+## 25. Master's Application Readiness
+
+Strong graduate admissions portfolio quality for MS AI/CS applications: demonstrates empirical discipline, bias identification/remediation (`gemini_100 -> gemini_randomized_v2`), temporal leakage quantification (`global_temporal`), negative-result honesty, and full-stack MLOps/security execution rather than marketing claims.
+
+---
+
+## 26. Exact Remaining Blockers
+
+1. Owner confirmation that exposed API keys from `91770f8` / `df0d688` have been revoked, plus approval for `git-filter-repo` history cleanup.
+2. Owner decision on configuring `GOOGLE_API_KEY` locally if executing live `M6` on `gemini_randomized_v2/` (`C = 100`).
+3. Owner approval to push the `.github/workflows/ci.yml` (`3.12`/`3.13`), `pyproject.toml`, `SECURITY.md`, and final verification updates to GitHub (`origin/main`) and observe an all-green remote CI run (and decide later on `v1.0.0` release).
+
+---
+
+## Evidence-Based Evaluation Rubric (Out of 100)
+
+| Dimension | Score | Evidence-Backed Justification |
+|---|---:|---|
+| **Algorithm correctness** | **90 / 100** | Clean Surprise SVD, ridge fold-in, 19-D content cosine, min-max hybrid, duplicate-safe MMR, adaptive history gates, and exact permutation-validated Gemini reranker; slight point deduction only for simple 19-D genre representation. |
+| **Code quality** | **88 / 100** | Clean modular architecture across ML core and Django layers, type annotations, `0` Ruff errors after cleanup; `benchmark_pipeline.py` (`957` lines) could be further modularized. |
+| **Research methodology** | **86 / 100** | Validation-only tuning, leakage guards, global temporal split, `val_df`-excluded cold-start, and quartile-stratified `v2` sampling; docked for initial `gemini_100` slice bias (preserved cleanly) and warm-user simulation of cold-start. |
+| **Experimental credibility** | **90 / 100** | `0` discrepancies between raw per-user CSVs and summaries across 7 runs, separate E2E vs. live subsets, faithful preservation of negative results (`M6 < M4/M5`, `M1 > A3` at `k=1`); pending live `M6` at `C=100`. |
+| **Statistical analysis** | **89 / 100** | Paired user-level bootstrap CIs (`n=2000`), paired $t$-tests, Wilcoxon signed-rank, Cohen's $d_z$, and Holm-Bonferroni correction across cohorts; small SciPy tie-handling version sensitivity noted. |
+| **Generative AI integration** | **84 / 100** | Official `google-genai` structured output, prompt-injection delimiters, SHA-256 cache, RPM/TPM `QuotaAwareScheduler`, model-specific pricing, and exact deterministic fallback; docked for `14%` Free-Tier `429` fallbacks in `gemini_100` and pending `gemini_randomized_v2` `M6`. |
+| **Security** | **76 / 100** | Strong runtime Django controls (PBKDF2, `@staff_required`, CSRF, isolation, SHA-256 pickle checks, `0` runtime CVEs, redacting JSON logs, non-root Gunicorn); held at `76` due to unrevoked/unscrubbed historical keys in `91770f8`/`df0d688` and `LocMemCache` single-process default. |
+| **Automated testing** | **85 / 100** | `78/78` passing tests (`79%` statement coverage = `2,854 / 3,597`), covering ML, leakage, sampling, pricing/scheduler mocks, Django auth/CSRF/isolation; `benchmark_pipeline.py` coverage (`58%`) and lack of true live-key integration in CI leave headroom. |
+| **Reproducibility** | **89 / 100** | Deterministic seeds, SHA-256 dataset & model manifests, pinned `requirements-lock.txt`, Docker Gunicorn E2E verified, smoke benchmark verified; remote CI run `47790694512` awaits push of Python `>=3.12` matrix fix. |
+| **Documentation** | **90 / 100** | Concise `README.md` with verified DOIs, explicit taxonomy across original/improved/global-temporal/Gemini tracks, dual pricing clarity, honest negative results, and `0` broken links across active docs. |
+| **Graduate admissions portfolio readiness** | **87 / 100** | Demonstrates genuine research thinking, bias remediation, and solid full-stack ML engineering well above typical student projects; conditioned only on clearing the Git credential/CI push blockers. |
+
+**Final Verdict: `CONDITIONAL PASS`** — All core engineering, ML, statistical, Docker, and local CI checks pass with verified evidence; upgrades to **`PASS`** once historical credentials in `91770f8`/`df0d688` are confirmed revoked & scrubbed, `.github/workflows/ci.yml` (`3.12`/`3.13`) is pushed and green remotely, and (optionally) live `M6` runs on `gemini_randomized_v2/` if an API key is configured.

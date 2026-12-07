@@ -63,7 +63,7 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 * **MovieLens 100K (`RecommendationSystems/ml-100k/`):** `100,000` explicit ratings (`1–5`) across `943` users (`20–737` ratings, median `65.0`) and `1,682` movies (`19` genre flags), `0` nulls/duplicates, timestamps `1997-09-20` to `1998-04-22` UTC. Positive threshold: `rating >= 4` (`55,375` positive ratings, `55.38%`).
 * **Per-User Split (`70/15/15`):** Ordered per user by `(timestamp, item_id)` (`train=70,042`, `val=14,979`, `test=14,979`, `0` `(user_id, item_id)` overlap). Ranks $\mathcal{I} \setminus (\text{Train}_u \cup \text{Val}_u)$. Out of `943` users, **`887`** have $\ge 1$ positive test rating (`56` zero-relevant users excluded consistently).
 * **Global Temporal Split (`70/15/15`):** Partitioned strictly by wall-clock timestamp (`train <= 1998-02-09`, `test >= 1998-03-27`), removing cross-user future overlap (`N = 212` eligible test users; `155 / 212` = `73.1%` cold users).
-* **Leakage Guards:** `build_safe_user_prompt_context` and `evaluate_controlled_cold_start` in [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py#L588-L632) assert zero held-out items enter `SVD`, popularity counts, content profiles, or LLM prompts, and `evaluator.py` deduplicates rankings (`_dedupe_ordered`).
+* **Metrics & Leakage Guards:** Ranks evaluate `Precision@5/10`, `Recall@5/10`, `NDCG@5/10`, `Hit Rate@5/10`, `MAP@10`, `MRR@10`, `ILD@10`, `Catalog Coverage@10`, `Novelty@10`, `Popularity Bias@10` (`ARP`), `Candidate Recall@C`, plus explicit `RMSE`/`MAE` on `M2` (`evaluator.py`, `_dedupe_ordered`). `build_safe_user_prompt_context` and `evaluate_controlled_cold_start` in [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py#L588-L632) assert zero held-out items enter `SVD`, popularity counts, content profiles, or LLM prompts.
 
 ---
 
@@ -136,6 +136,7 @@ Controlled cold-start results (`per_user_v2/`, `N = 100`, `obs ∪ val` symmetri
 | **3** | **0.0491** | 0.0363 | 0.0182 | 0.0326 | 0.0394 | 0.0449 | 0.0414 | 0.0421 / 0.250 / 0.5936 |
 | **5** | **0.0491** | 0.0351 | 0.0384 | 0.0314 | 0.0408 | 0.0460 | 0.0399 | 0.0461 / **0.320** / 0.5194 |
 
+* **Adaptive Hybrid Formulation (`A1`–`A3`, `val_df`-tuned):** Uses ridge fold-in $\hat{\mathbf{p}}_u = (\mathbf{Q}_u^\top \mathbf{Q}_u + \lambda_{\text{fold}}\mathbf{I})^{-1}\mathbf{Q}_u^\top(\mathbf{r}_u - \mu - \mathbf{b}_i)$ with smooth history gates $w_{\text{cf}}(k) = w_{\text{cf,max}}\frac{k}{k+\tau_{\text{cf}}}$, $w_{\text{cb}}(k_+) = w_{\text{cb,max}}\frac{k_+}{k_++\tau_{\text{cb}}}$, and $w_{\text{pop}} = 1 - w_{\text{cf}} - w_{\text{cb}}$ (`k=0 -> w_pop = 1.0`).
 * **Why Static Models Lose at $k \le 5$:** At $k=1$, `38.2%` (`360/943`) of users lack any rating $\ge 4$, starving `M3` and exposing `M4` ($\alpha=0.75$) to noisy sparse factors without a popularity anchor. Top-10 Bayesian popular films average `212.0` training ratings and hit `171 / 898` validation users directly.
 * **Adaptive Negative Results:** `A3` guarantees exact popularity fallback at $k=0$ and leads on `P@10` (`0.0410`), `R@10` (`0.0504`), and `HR@10` (`0.320`) at $k=5$ (and reaches `NDCG@10 = 0.0865` vs. `M1 0.0728` in `global_temporal/`), yet **`M1: Popularity` still beats `A3` at $k=1$ (`p_w_holm = 0.0134`)**, Holm-corrected `NDCG@10` differences at $k \in \{3, 5\}$ remain non-significant ($p_w \ge 0.15$), and `A3` lowers genre diversity (`ILD@10 = 0.5194` vs. `0.7463`).
 
@@ -143,7 +144,7 @@ Controlled cold-start results (`per_user_v2/`, `N = 100`, `obs ∪ val` symmetri
 
 ## 9. Installation, Usage & Reproducibility
 
-Supported Python: **`>=3.10,<3.14`** (full verification run in Python `3.12.9`; CI matrix tests `3.11`, `3.12`, `3.13`).
+Supported Python: **`>=3.12,<3.14`** (matching `Django>=6.0.8,<6.1`; verified in Python `3.12.9`; CI matrix tests `3.12` and `3.13`).
 
 ```bash
 git clone https://github.com/shashivardhan-m/Recommendation-system.git
@@ -173,11 +174,11 @@ See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for locked installs (`requirements-
 ## 10. Testing, Security & CI Status
 
 Executed **2026-12-07** in an isolated Python `3.12.9` virtual environment (`requirements-dev.txt`) offline without `GOOGLE_API_KEY`:
-- **`pytest --cov`**: **`78 passed, 1 warning`** (`0` failed, `0` skipped), **`79%` statement coverage (`2,853 / 3,597` statements)**.
-- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q .`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, and non-root Gunicorn `Dockerfile` build/E2E test all passed locally.
+- **`pytest --cov`**: **`78 passed, 1 warning`** (`0` failed, `0` skipped), **`79%` statement coverage (`2,854 / 3,597` statements)**.
+- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q .`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, `manage.py migrate`, and non-root Gunicorn `Dockerfile` build/E2E test (`200 / 403 / fallback`) all passed locally.
 - **Unresolved Security & Remote CI Disclosures:**
-  1. Historical commits `91770f8` and `df0d688` retain exposed Google API keys in Git history on GitHub until revoked by the owner and scrubbed with `git-filter-repo` ([SECURITY.md](SECURITY.md)).
-  2. Remote GitHub Actions run `47774114371` (`d67b89e`) failed before the local `experiments/benchmark_hybrid.py` lint and `requirements-lock.txt` CVE fixes; remote CI remains unverified green until these fixes are pushed.
+  1. Historical Git commits `91770f8` (introduced `2` `AIza...` literals in `RecommendationSystems/users/views.py`) and `df0d688` (inherited snapshot before deletion in `7611c4e`) still expose those historical blobs on GitHub until confirmed revoked by the owner and scrubbed with `git-filter-repo` ([SECURITY.md](SECURITY.md)).
+  2. Remote GitHub Actions run `47790694512` (`93ce032`) passed `dependency-vulnerability-scan`, `secret-scan`, `quality-and-tests (3.12)`, and `quality-and-tests (3.13)`, while `quality-and-tests (3.11)` failed at `Install dependencies` because `Django>=6.0.8` requires Python `>=3.12`. Python `3.11` has now been removed from [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`>=3.12` in [`pyproject.toml`](pyproject.toml)), pending owner approval to push.
 
 ---
 

@@ -4,7 +4,7 @@ This guide documents the exact steps to reproduce dependency installation, Movie
 
 ## 1. Supported Python Versions & Dependencies
 
-- **Supported Python:** `>=3.10,<3.14` (full CI verification executed on Python `3.12.9` isolated venv; host checked on Python `3.13`; CI matrix tests `3.11`, `3.12`, and `3.13`).
+- **Supported Python:** `>=3.12,<3.14` (required by `Django>=6.0.8,<6.1`; full CI verification executed on Python `3.12.9` isolated venv; CI matrix tests `3.12` and `3.13`).
 - **Runtime manifest:** [requirements.txt](requirements.txt)
 - **Pinned runtime lockfile:** [requirements-lock.txt](requirements-lock.txt)
 - **Development, test, lint & vulnerability tools:** [requirements-dev.txt](requirements-dev.txt)
@@ -134,7 +134,7 @@ cd ..
 pytest --cov --cov-report=term-missing
 ```
 
-Verified on **2026-12-07** in a clean Python `3.12.9` virtual environment (`requirements-dev.txt`): **`78 passed, 1 warning`**, **`79%` statement coverage (`2,853 / 3,597` statements)**, **`0` `ruff` errors**, **`pip check` clean**, **`pip-audit -r requirements-lock.txt` clean (`0` CVEs)**, **`manage.py check` (`0` issues)**, **`manage.py check --deploy`** (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS warnings `W005, W021` when TLS/HSTS env flags are set), and **`makemigrations --check --dry-run`** (`No changes detected`). *(In minimal environments lacking `pytest-django`, [`RecommendationSystems/conftest.py`](RecommendationSystems/conftest.py) automatically bootstraps Django and an in-memory SQLite DB.)*
+Verified on **2026-12-07** in a clean Python `3.12.9` virtual environment (`requirements-dev.txt`): **`78 passed, 1 warning`**, **`79%` statement coverage (`2,854 / 3,597` statements)**, **`0` `ruff` errors**, **`pip check` clean**, **`pip-audit -r requirements-lock.txt` clean (`0` CVEs)**, **`manage.py check` (`0` issues)**, **`manage.py check --deploy`** (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS warnings `W005, W021` when TLS/HSTS env flags are set), and **`makemigrations --check --dry-run`** (`No changes detected`). *(In minimal environments lacking `pytest-django`, [`RecommendationSystems/conftest.py`](RecommendationSystems/conftest.py) automatically bootstraps Django and an in-memory SQLite DB.)*
 
 For the stratified, validation-selected (`C = 100, λ = 0.50`) Gemini benchmark (`gemini_randomized_v2/`):
 
@@ -161,7 +161,7 @@ python experiments/run_benchmark.py \
 
 ## 8. Continuous Integration & Container Execution
 
-- **GitHub Actions CI:** Configured in [.github/workflows/ci.yml](.github/workflows/ci.yml) across Python `3.11`, `3.12`, and `3.13`, plus a `pip-audit` dependency vulnerability scan job.
+- **GitHub Actions CI:** Configured in [.github/workflows/ci.yml](.github/workflows/ci.yml) across Python `3.12` and `3.13`, plus `pip-audit` (`dependency-vulnerability-scan`) and `secret-scan`.
 - **Docker:**
 
 ```bash
