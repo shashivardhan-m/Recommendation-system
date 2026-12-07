@@ -36,9 +36,19 @@ _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(os.path.join(_PROJECT_ROOT, "..", ".env"), override=False)
+    load_dotenv(os.path.join(_PROJECT_ROOT, ".env"), override=False)
+except ImportError:
+    pass
+
 from recommendation.benchmark_pipeline import (
     _df_to_trainset,
+    evaluate_controlled_cold_start,
     extract_relevant_targets,
+    tune_adaptive_cold_start_on_validation,
 )
 from recommendation.collaborative import get_top_n_predictions, predict_rating, train_svd_model
 from recommendation.config import CONFIG, POSITIVE_RATING_THRESHOLD
@@ -69,6 +79,10 @@ from recommendation.evaluator import (
 )
 from recommendation.gemini_reranker import (
     GeminiTelemetryTracker,
+    SYSTEM_INSTRUCTION,
+    _build_prompt,
+    _normalize_candidates,
+    _validate_user_preferences_no_leakage,
     build_rerank_candidates,
     is_available as is_gemini_available,
     rerank_candidates,
@@ -238,6 +252,239 @@ def _tune_on_validation(
         "svd_trials": svd_trials,
         "alpha_trials": alpha_trials,
         "mmr_trials": mmr_trials,
+    }
+
+
+def _run_validation_pool_sensitivity(
+    train_df,
+    val_df,
+    svd,
+    pop_model,
+    best_alpha: float,
+    default_lambda: float,
+    genre_matrix,
+    sim_matrix,
+    item_ids: Sequence[int],
+    item_details: Dict[int, Dict[str, Any]],
+    pool_sizes: Sequence[int],
+    seed: int,
+    logger: logging.Logger,
+    mmr_grid: Sequence[float] = (0.3, 0.5, 0.7, 0.9),
+    max_prompt_sample_users: int = 25,
+) -> Dict[str, Any]:
+    """Run validation-only sensitivity analysis across candidate pool sizes C."""
+    trainset = _df_to_trainset(train_df)
+    val_targets = extract_relevant_targets(val_df, POSITIVE_RATING_THRESHOLD)
+    val_users = sorted(val_targets.keys())
+    val_gt = {u: val_targets[u] for u in val_users}
+    all_items = set(int(i) for i in item_ids)
+
+    item_counts = pop_model["item_counts"]
+    total_train_interactions = int(len(train_df))
+    sorted_sizes = sorted({int(c) for c in pool_sizes if int(c) >= 10})
+    max_pool = max(sorted_sizes)
+
+    train_hist_by_user: Dict[int, List[Tuple[int, float]]] = defaultdict(list)
+    train_items_by_user: Dict[int, Set[int]] = defaultdict(set)
+    for row in train_df.itertuples():
+        uid = int(row.user_id)
+        iid = int(row.item_id)
+        train_hist_by_user[uid].append((iid, float(row.rating)))
+        train_items_by_user[uid].add(iid)
+
+    collab_scores_by_user: Dict[int, Dict[int, float]] = {}
+    content_scores_by_user: Dict[int, Dict[int, float]] = {}
+    max_pools: Dict[int, List[Tuple[int, float]]] = {}
+    pool_extract_lats: Dict[int, float] = {}
+
+    for u in val_users:
+        cand_items = [iid for iid in item_ids if iid not in train_items_by_user[u]]
+        t0 = time.perf_counter()
+        max_pools[u] = hybrid_recommendations(
+            user_id=u,
+            svd=svd,
+            trainset=trainset,
+            genre_matrix=genre_matrix,
+            sim_matrix=sim_matrix,
+            item_ids=item_ids,
+            user_interactions=train_hist_by_user[u],
+            popularity_model=pop_model,
+            positive_threshold=POSITIVE_RATING_THRESHOLD,
+            alpha=best_alpha,
+            weighting="alpha",
+            exclude_rated=False,
+            candidate_items=cand_items,
+            n=max_pool,
+        )
+        pool_extract_lats[u] = time.perf_counter() - t0
+
+    # Sample validation users to measure exact LLM prompt character & token scaling (zero API calls)
+    sample_users = val_users[:min(max_prompt_sample_users, len(val_users))]
+    for u in sample_users:
+        top_cands = [iid for iid, _ in max_pools[u]]
+        collab_scores_by_user[u] = {
+            iid: float(predict_rating(svd, u, iid, trainset=trainset)) for iid in top_cands
+        }
+        cont_pairs = get_user_content_recommendations(
+            train_hist_by_user[u],
+            genre_matrix,
+            item_ids,
+            n=len(top_cands),
+            positive_threshold=POSITIVE_RATING_THRESHOLD,
+            exclude_rated=False,
+            candidate_items=top_cands,
+        )
+        content_scores_by_user[u] = {iid: float(sc) for iid, sc in cont_pairs}
+
+    rows: List[Dict[str, Any]] = []
+    # Observed gemini_100 empirical average: 2577.45 prompt tokens at C=20, 158.01 completion tokens
+    sys_chars = len(SYSTEM_INSTRUCTION)
+    input_cost_1m = float(CONFIG.get("gemini_input_cost_per_1m", 0.15))
+    output_cost_1m = float(CONFIG.get("gemini_output_cost_per_1m", 0.60))
+
+    for pool_c in sorted_sizes:
+        cand_recall_vals = [
+            recall_at_k(val_gt[u], [iid for iid, _ in max_pools[u][:pool_c]], pool_c)
+            for u in val_users
+        ]
+        cand_recall = float(np.mean(cand_recall_vals)) if cand_recall_vals else 0.0
+
+        # Evaluate both fixed default_lambda and best validation lambda across mmr_grid
+        grid_results: Dict[float, Dict[str, Any]] = {}
+        for lam in mmr_grid:
+            recs: Dict[int, List[int]] = {}
+            lats_ms: List[float] = []
+            for u in val_users:
+                t0 = time.perf_counter()
+                reranked = mmr_rerank(
+                    max_pools[u][:pool_c],
+                    sim_matrix=sim_matrix,
+                    item_ids=item_ids,
+                    n=10,
+                    lambda_param=lam,
+                    known_item_ids=all_items,
+                )
+                mmr_dt = time.perf_counter() - t0
+                lats_ms.append((pool_extract_lats[u] + mmr_dt) * 1000.0)
+                recs[u] = [iid for iid, _ in reranked]
+            ev = evaluate_recommendations(
+                val_gt,
+                recs,
+                k=10,
+                all_items=all_items,
+                sim_matrix=sim_matrix,
+                item_ids=item_ids,
+                item_counts=item_counts,
+                total_train_interactions=total_train_interactions,
+            )
+            grid_results[float(lam)] = {
+                "metrics": ev,
+                "latency_mean_ms": float(np.mean(lats_ms)) if lats_ms else 0.0,
+                "latency_p95_ms": float(np.percentile(lats_ms, 95)) if lats_ms else 0.0,
+            }
+
+        best_lam = max(
+            grid_results.keys(),
+            key=lambda lval: (
+                grid_results[lval]["metrics"]["ndcg_at_k"],
+                grid_results[lval]["metrics"]["ild"],
+            ),
+        )
+        chosen_lam = float(default_lambda) if float(default_lambda) in grid_results else best_lam
+        fixed_res = grid_results[chosen_lam]
+        best_res = grid_results[best_lam]
+
+        # Measure exact serialized prompt character length for candidate pool C (no held-out leakage)
+        prompt_chars_list: List[int] = []
+        for u in sample_users:
+            pref_ctx = build_safe_user_prompt_context(
+                user_id=u,
+                train_df=train_df,
+                item_details=item_details,
+                val_df=val_df,
+                positive_threshold=POSITIVE_RATING_THRESHOLD,
+            )
+            clean_prefs = _validate_user_preferences_no_leakage(pref_ctx)
+            pool_slice = max_pools[u][:pool_c]
+            cand_objs = []
+            for iid, h_score in pool_slice:
+                meta = item_details.get(iid, {})
+                cand_objs.append(
+                    {
+                        "item_id": iid,
+                        "title": meta.get("title", f"Movie {iid}"),
+                        "genres": list(meta.get("genres", [])),
+                        "collab_score": collab_scores_by_user[u].get(iid),
+                        "content_score": content_scores_by_user[u].get(iid),
+                        "hybrid_score": float(h_score),
+                    }
+                )
+            validated_cands = _normalize_candidates(candidates=cand_objs, known_item_ids=all_items)
+            prompt_str = _build_prompt(clean_prefs, validated_cands)
+            prompt_chars_list.append(sys_chars + len(prompt_str))
+
+        mean_prompt_chars = float(np.mean(prompt_chars_list)) if prompt_chars_list else 0.0
+        # Conservative ~4.0 chars/token estimate plus output permutation JSON (~158 + 5*(C-20))
+        est_prompt_tokens = mean_prompt_chars / 4.0
+        est_completion_tokens = 158.0 + max(0, pool_c - 20) * 5.0
+        est_cost_per_req = (
+            (est_prompt_tokens / 1_000_000.0) * input_cost_1m
+            + (est_completion_tokens / 1_000_000.0) * output_cost_1m
+        )
+
+        row = {
+            "candidate_pool_size": pool_c,
+            "n_val_users": len(val_users),
+            "val_candidate_recall": cand_recall,
+            "fixed_mmr_lambda": chosen_lam,
+            "val_ndcg@10_fixed_lam": fixed_res["metrics"]["ndcg_at_k"],
+            "val_precision@10_fixed_lam": fixed_res["metrics"]["precision_at_k"],
+            "val_recall@10_fixed_lam": fixed_res["metrics"]["recall_at_k"],
+            "val_ild@10_fixed_lam": fixed_res["metrics"]["ild"],
+            "val_coverage@10_fixed_lam": fixed_res["metrics"]["catalog_coverage"],
+            "latency_mean_ms_fixed_lam": fixed_res["latency_mean_ms"],
+            "latency_p95_ms_fixed_lam": fixed_res["latency_p95_ms"],
+            "best_val_mmr_lambda": best_lam,
+            "val_ndcg@10_best_lam": best_res["metrics"]["ndcg_at_k"],
+            "val_ild@10_best_lam": best_res["metrics"]["ild"],
+            "mean_prompt_chars": round(mean_prompt_chars, 1),
+            "est_prompt_tokens_per_req": round(est_prompt_tokens, 1),
+            "est_completion_tokens_per_req": round(est_completion_tokens, 1),
+            "est_total_tokens_per_req": round(est_prompt_tokens + est_completion_tokens, 1),
+            "est_cost_100_users_usd": round(est_cost_per_req * 100.0, 6),
+            "est_cost_887_users_usd": round(est_cost_per_req * 887.0, 6),
+        }
+        rows.append(row)
+        logger.info(
+            "Val sensitivity C=%d | CandRecall=%.4f | M5(lam=%.1f) NDCG@10=%.4f ILD@10=%.4f lat=%.2fms | ~%.0f tok/req ($%.4f / 887u)",
+            pool_c,
+            cand_recall,
+            chosen_lam,
+            row["val_ndcg@10_fixed_lam"],
+            row["val_ild@10_fixed_lam"],
+            row["latency_mean_ms_fixed_lam"],
+            row["est_total_tokens_per_req"],
+            row["est_cost_887_users_usd"],
+        )
+
+    # Validation-only selection rule: maximize (val_ndcg@10_best_lam, val_candidate_recall, -candidate_pool_size)
+    # balancing downstream ranking accuracy while avoiding needless pool bloat when NDCG plateaus.
+    best_row = max(
+        rows,
+        key=lambda r: (
+            round(float(r["val_ndcg@10_best_lam"]), 6),
+            round(float(r["val_candidate_recall"]), 6),
+            -int(r["candidate_pool_size"]),
+        ),
+    )
+
+    return {
+        "selection_criterion": "maximize validation M5 NDCG@10 (tie-break: validation Candidate Recall@C, then smaller C)",
+        "selected_candidate_pool_size": int(best_row["candidate_pool_size"]),
+        "selected_mmr_lambda": float(best_row["best_val_mmr_lambda"]),
+        "rows": rows,
+        "mmr_grid": [float(x) for x in mmr_grid],
+        "prompt_sample_users": len(sample_users),
     }
 
 
@@ -452,11 +699,34 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--cold-start-users", type=int, default=100)
     parser.add_argument("--cold-start-levels", type=str, default="0,1,3,5")
     parser.add_argument("--candidate-pool-size", type=int, default=20)
+    parser.add_argument(
+        "--candidate-pool-sizes",
+        type=str,
+        default=None,
+        help="Optional comma-separated validation sensitivity pool sizes (e.g. 20,50,100,200)",
+    )
+    parser.add_argument(
+        "--select-pool-on-validation",
+        action="store_true",
+        help="Freeze candidate_pool_size & mmr_lambda selected strictly from validation sensitivity",
+    )
+    parser.add_argument(
+        "--split-protocol",
+        type=str,
+        choices=["per_user", "global_temporal"],
+        default="per_user",
+        help="Splitting protocol: per_user chronological or global_temporal wall-clock cutoff",
+    )
     parser.add_argument("--output-dir", type=str, default="experiments/results/latest")
     parser.add_argument("--gemini-budget", type=int, default=0)
     parser.add_argument("--max-api-cost", type=float, default=0.50)
     parser.add_argument("--gemini-model", type=str, default=CONFIG["gemini_model"])
     parser.add_argument("--skip-cold-start", action="store_true")
+    parser.add_argument(
+        "--include-adaptive-cold-start",
+        action="store_true",
+        help="Tune Pop+Content, SVD-FoldIn & Adaptive-Hybrid on validation and include in cold-start eval",
+    )
     return parser.parse_args(argv)
 
 
@@ -480,10 +750,20 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
 
     cold_levels = [int(x.strip()) for x in args.cold_start_levels.split(",") if x.strip()]
 
-    logger.info("Starting reproducible benchmark | seed=%d | methods=%s | k=%s", args.seed, requested_methods, k_values)
+    split_protocol = getattr(args, "split_protocol", "per_user")
+    logger.info(
+        "Starting reproducible benchmark | seed=%d | split=%s | methods=%s | k=%s",
+        args.seed,
+        split_protocol,
+        requested_methods,
+        k_values,
+    )
 
     loader = load_ml100k()
-    trainset, _, _ = loader.split_train_val_test()
+    if split_protocol == "global_temporal":
+        trainset, _, _ = loader.split_global_temporal()
+    else:
+        trainset, _, _ = loader.split_train_val_test()
     genre_matrix, sim_matrix, item_ids, _, _ = compute_content_features()
     all_items = set(int(i) for i in item_ids)
 
@@ -531,6 +811,37 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         random_state=args.seed,
     )
     pop_model = fit_popularity_baseline(trainset=trainset)
+
+    # Optional validation-only sensitivity analysis across candidate pool sizes (e.g. 20,50,100,200)
+    pool_sensitivity: Optional[Dict[str, Any]] = None
+    sensitivity_arg = getattr(args, "candidate_pool_sizes", None)
+    if sensitivity_arg:
+        pool_sizes_list = [int(x.strip()) for x in sensitivity_arg.split(",") if x.strip()]
+        if pool_sizes_list:
+            pool_sensitivity = _run_validation_pool_sensitivity(
+                train_df=loader.train_df,
+                val_df=loader.val_df,
+                svd=svd,
+                pop_model=pop_model,
+                best_alpha=best_alpha,
+                default_lambda=best_lambda,
+                genre_matrix=genre_matrix,
+                sim_matrix=sim_matrix,
+                item_ids=item_ids,
+                item_details=loader.item_details,
+                pool_sizes=pool_sizes_list,
+                seed=args.seed,
+                logger=logger,
+            )
+            if getattr(args, "select_pool_on_validation", False):
+                args.candidate_pool_size = pool_sensitivity["selected_candidate_pool_size"]
+                best_lambda = pool_sensitivity["selected_mmr_lambda"]
+                logger.info(
+                    "Frozen on validation sensitivity prior to test: candidate_pool_size=%d, mmr_lambda=%.2f",
+                    args.candidate_pool_size,
+                    best_lambda,
+                )
+
     item_counts = pop_model["item_counts"]
     total_train_interactions = int(len(loader.train_df))
 
@@ -543,6 +854,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     train_hist_by_user: Dict[int, List[Tuple[int, float]]] = defaultdict(list)
     for row in loader.train_df.itertuples():
         train_hist_by_user[int(row.user_id)].append((int(row.item_id), float(row.rating)))
+
+    # Strict held-out items (validation + test ONLY) so prompt guard blocks future leakage
+    held_out_by_user: Dict[int, Set[int]] = defaultdict(set)
+    for df in (loader.val_df, loader.test_df):
+        for row in df.itertuples():
+            held_out_by_user[int(row.user_id)].add(int(row.item_id))
 
     # Execute methods
     recs_by_method: Dict[str, Dict[int, List[int]]] = {}
@@ -647,6 +964,10 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
 
     # M6: Gemini reranking (strictly gated on real credentials, budget > 0, and cost guard)
     gemini_telemetry = GeminiTelemetryTracker()
+    gemini_response_records: List[Dict[str, Any]] = []
+    gemini_subset_summary_rows: List[Dict[str, Any]] = []
+    gemini_subset_ci_map: Dict[str, Dict[str, Dict[str, float]]] = {}
+    gemini_paired_rows: List[Dict[str, Any]] = []
     gemini_status: Dict[str, Any] = {
         "requested": "M6" in requested_methods,
         "status": "not_requested" if "M6" not in requested_methods else "pending",
@@ -655,6 +976,10 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         "model": args.gemini_model,
         "reason": None,
         "subset_size": 0,
+        "e2e_subset_size": 0,
+        "successful_subset_size": 0,
+        "fallback_count": 0,
+        "fallback_rate": 0.0,
         "successful_only_metrics": None,
         "end_to_end_metrics": None,
         "subset_traditional_comparison": None,
@@ -675,12 +1000,13 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             e2e_recs: Dict[int, List[int]] = {}
             succ_recs: Dict[int, List[int]] = {}
             m6_lats: Dict[int, float] = {}
+            succ_lats: Dict[int, float] = {}
 
             for u in subset_users:
                 if gemini_telemetry.estimated_cost_usd >= args.max_api_cost:
                     logger.warning("Halting Gemini calls: max_api_cost %.4f reached", args.max_api_cost)
+                    gemini_status["reason"] = f"Halted early at cost cap ${args.max_api_cost:.4f}"
                     break
-                t0 = time.perf_counter()
                 cands = build_rerank_candidates(
                     candidate_pools_m4[u],
                     user_id=u,
@@ -701,23 +1027,58 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                 res = rerank_candidates(
                     candidates=cands,
                     user_preferences=prefs,
-                    held_out_items=observed_by_user[u] | eval_gt[u],
+                    held_out_items=held_out_by_user[u],
                     model=args.gemini_model,
                     telemetry=gemini_telemetry,
                 )
-                m6_lats[u] = time.perf_counter() - t0
+                total_u_lat = latencies_by_method.get("M4", {}).get(u, 0.0) + res.execution_time
+                m6_lats[u] = total_u_lat
                 e2e_recs[u] = res.reranked_ranking[:k_main]
-                if res.success and not res.is_fallback and not res.is_mock:
+                is_live_or_cached_success = bool(res.success and not res.is_fallback and not res.is_mock)
+                if is_live_or_cached_success:
                     succ_recs[u] = res.reranked_ranking[:k_main]
+                    succ_lats[u] = total_u_lat
+
+                gemini_response_records.append(
+                    {
+                        "user_id": u,
+                        "success": res.success,
+                        "source": res.source,
+                        "is_fallback": res.is_fallback,
+                        "is_mock": res.is_mock,
+                        "cache_hit": res.cache_hit,
+                        "error_type": res.error_type,
+                        "attempts": res.attempts,
+                        "api_latency_sec": res.execution_time,
+                        "total_latency_sec": round(total_u_lat, 6),
+                        "prompt_tokens": res.prompt_tokens,
+                        "completion_tokens": res.completion_tokens,
+                        "thoughts_tokens": res.thoughts_tokens,
+                        "total_tokens": res.total_tokens,
+                        "estimated_cost_usd": res.estimated_cost_usd,
+                        "original_ranking": res.original_ranking,
+                        "reranked_ranking": res.reranked_ranking,
+                        "explanation": res.explanation,
+                    }
+                )
 
             gemini_status["status"] = "completed"
-            subset_gt = {u: eval_gt[u] for u in e2e_recs}
-            gemini_status["end_to_end_metrics"] = evaluate_recommendations(
-                subset_gt, e2e_recs, k=10, all_items=all_items, sim_matrix=sim_matrix, item_ids=item_ids,
-                item_counts=item_counts, total_train_interactions=total_train_interactions,
-            )
-            if succ_recs:
-                succ_gt = {u: eval_gt[u] for u in succ_recs}
+            e2e_users = sorted(e2e_recs.keys())
+            succ_users = sorted(succ_recs.keys())
+            fb_count = sum(1 for rec in gemini_response_records if rec["is_fallback"])
+            gemini_status["e2e_subset_size"] = len(e2e_users)
+            gemini_status["successful_subset_size"] = len(succ_users)
+            gemini_status["fallback_count"] = fb_count
+            gemini_status["fallback_rate"] = round(fb_count / len(e2e_users), 6) if e2e_users else 0.0
+
+            subset_gt = {u: eval_gt[u] for u in e2e_users}
+            if e2e_users:
+                gemini_status["end_to_end_metrics"] = evaluate_recommendations(
+                    subset_gt, e2e_recs, k=10, all_items=all_items, sim_matrix=sim_matrix, item_ids=item_ids,
+                    item_counts=item_counts, total_train_interactions=total_train_interactions,
+                )
+            if succ_users:
+                succ_gt = {u: eval_gt[u] for u in succ_users}
                 gemini_status["successful_only_metrics"] = evaluate_recommendations(
                     succ_gt, succ_recs, k=10, all_items=all_items, sim_matrix=sim_matrix, item_ids=item_ids,
                     item_counts=item_counts, total_train_interactions=total_train_interactions,
@@ -736,6 +1097,91 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                 for mcode in recs_by_method
             }
 
+            if len(e2e_users) == len(eval_users):
+                recs_by_method["M6"] = e2e_recs
+                latencies_by_method["M6"] = m6_lats
+
+            # Compute per-user subset metrics and paired confidence intervals across M4, M5, M6
+            subset_pu: Dict[str, Dict[int, Dict[str, float]]] = {}
+            for base_code in ("M4", "M5"):
+                if base_code in recs_by_method and e2e_users:
+                    sub_recs_b = {u: recs_by_method[base_code][u] for u in e2e_users}
+                    sub_lats_b = {u: latencies_by_method[base_code][u] for u in e2e_users}
+                    pu_b = _collect_per_user_metrics(
+                        base_code, e2e_users, subset_gt, sub_recs_b, sub_lats_b, k_values,
+                        sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
+                    )
+                    subset_pu[base_code] = pu_b
+                    s_row_b, cis_b = _summarize_method(
+                        base_code, e2e_users, sub_recs_b, pu_b, k_values, all_items,
+                        seed=args.seed, candidate_recall=mean_candidate_recall,
+                    )
+                    gemini_subset_summary_rows.append(s_row_b)
+                    gemini_subset_ci_map[base_code] = cis_b
+
+            if e2e_users:
+                pu_e2e = _collect_per_user_metrics(
+                    "M6_e2e", e2e_users, subset_gt, e2e_recs, m6_lats, k_values,
+                    sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
+                )
+                subset_pu["M6_e2e"] = pu_e2e
+                s_row_e2e, cis_e2e = _summarize_method(
+                    "M6_e2e", e2e_users, e2e_recs, pu_e2e, k_values, all_items,
+                    seed=args.seed, candidate_recall=mean_candidate_recall,
+                )
+                s_row_e2e["method_name"] = "M6: Hybrid+Gemini (End-to-End)"
+                gemini_subset_summary_rows.append(s_row_e2e)
+                gemini_subset_ci_map["M6_e2e"] = cis_e2e
+
+            if succ_users:
+                succ_gt = {u: eval_gt[u] for u in succ_users}
+                for base_code in ("M4", "M5"):
+                    if base_code in recs_by_method:
+                        sub_recs_s = {u: recs_by_method[base_code][u] for u in succ_users}
+                        sub_lats_s = {u: latencies_by_method[base_code][u] for u in succ_users}
+                        tag = f"{base_code}_succ"
+                        pu_s = _collect_per_user_metrics(
+                            tag, succ_users, succ_gt, sub_recs_s, sub_lats_s, k_values,
+                            sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
+                        )
+                        subset_pu[tag] = pu_s
+                        s_row_s, cis_s = _summarize_method(
+                            tag, succ_users, sub_recs_s, pu_s, k_values, all_items,
+                            seed=args.seed, candidate_recall=mean_candidate_recall,
+                        )
+                        s_row_s["method_name"] = f"{METHOD_LABELS[base_code]} (Successful Subset)"
+                        gemini_subset_summary_rows.append(s_row_s)
+                        gemini_subset_ci_map[tag] = cis_s
+
+                pu_succ = _collect_per_user_metrics(
+                    "M6_succ", succ_users, succ_gt, succ_recs, succ_lats, k_values,
+                    sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
+                )
+                subset_pu["M6_succ"] = pu_succ
+                s_row_succ, cis_succ = _summarize_method(
+                    "M6_succ", succ_users, succ_recs, pu_succ, k_values, all_items,
+                    seed=args.seed, candidate_recall=mean_candidate_recall,
+                )
+                s_row_succ["method_name"] = "M6: Hybrid+Gemini (Successful Only)"
+                gemini_subset_summary_rows.append(s_row_succ)
+                gemini_subset_ci_map["M6_succ"] = cis_succ
+
+            paired_targets = [
+                ("M4", "M5"),
+                ("M4", "M6_e2e"),
+                ("M5", "M6_e2e"),
+                ("M4_succ", "M6_succ"),
+                ("M5_succ", "M6_succ"),
+            ]
+            paired_metrics = [
+                "precision@5", "recall@5", "ndcg@5",
+                "precision@10", "recall@10", "ndcg@10", "hit_rate@10",
+                "map@10", "mrr@10", "ild@10", "novelty@10",
+            ]
+            gemini_paired_rows = run_paired_comparisons(
+                subset_pu, paired_targets, paired_metrics, n_bootstrap=2000, seed=args.seed
+            )
+
     # Explicit rating prediction RMSE / MAE for M2 (SVD) ONLY
     svd_rating_metrics: Optional[Tuple[float, float]] = None
     if "M2" in recs_by_method:
@@ -751,7 +1197,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     ci_map: Dict[str, Dict[str, Dict[str, float]]] = {}
     per_user_csv_rows: List[Dict[str, Any]] = []
 
-    for mcode in ("M1", "M2", "M3", "M4", "M5"):
+    for mcode in ("M1", "M2", "M3", "M4", "M5", "M6"):
         if mcode not in recs_by_method:
             continue
         pu = _collect_per_user_metrics(
@@ -772,7 +1218,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             per_user_csv_rows.append({"method": mcode, "user_id": u, **pu[u]})
 
         r_met = svd_rating_metrics if mcode == "M2" else None
-        cand_rec = mean_candidate_recall if mcode in ("M4", "M5") else None
+        cand_rec = mean_candidate_recall if mcode in ("M4", "M5", "M6") else None
         s_row, cis = _summarize_method(
             mcode,
             eval_users,
@@ -793,104 +1239,119 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         ("M2", "M4"),
         ("M3", "M4"),
         ("M4", "M5"),
+        ("M4", "M6"),
+        ("M5", "M6"),
     ]
     stat_metrics = ["precision@10", "recall@10", "ndcg@10", "map@10", "mrr@10", "ild@10", "novelty@10"]
     stat_rows = run_paired_comparisons(
         per_user_by_method, pairs_to_test, stat_metrics, n_bootstrap=2000, seed=args.seed
     )
 
-    # Controlled Cold-Start Evaluation (k_obs = 0, 1, 3, 5)
+    # Controlled Cold-Start Evaluation (k_obs = 0, 1, 3, 5) with val_df consistently excluded
     cold_start_rows: List[Dict[str, Any]] = []
+    cold_start_cis: Dict[int, Any] = {}
+    cold_start_comparisons: List[Dict[str, Any]] = []
+    cold_start_isolation_audit: Dict[str, Any] = {}
+    adaptive_tuning: Optional[Dict[str, Any]] = None
     if not args.skip_cold_start and args.cold_start_users > 0:
-        logger.info("Running controlled cold-start evaluation (levels=%s, cap=%d users)", cold_levels, args.cold_start_users)
-        ordered_train = loader.train_df.sort_values(["user_id", "timestamp", "item_id"], kind="mergesort")
-        user_train_groups = {int(uid): grp for uid, grp in ordered_train.groupby("user_id", sort=True)}
-        max_obs = max(cold_levels)
-        cs_eligible = [
-            u for u in eligible_users if u in user_train_groups and len(user_train_groups[u]) >= max_obs
-        ]
-        cs_users = cs_eligible[: args.cold_start_users]
-        cs_targets = {u: test_targets[u] for u in cs_users}
-        cs_user_set = set(cs_users)
-        background_df = ordered_train[~ordered_train["user_id"].isin(cs_user_set)]
-
-        import pandas as pd
-        for k_obs in cold_levels:
-            if k_obs > 0:
-                parts = [user_train_groups[u].iloc[:k_obs] for u in cs_users]
-                lvl_df = pd.concat([background_df] + parts, ignore_index=True)
-            else:
-                lvl_df = background_df.copy()
-
-            lvl_ts = _df_to_trainset(lvl_df)
-            lvl_svd, _ = train_svd_model(
-                trainset=lvl_ts,
-                n_factors=best_svd_cfg["n_factors"],
-                n_epochs=best_svd_cfg["n_epochs"],
-                reg_all=best_svd_cfg["reg_all"],
+        if getattr(args, "include_adaptive_cold_start", False):
+            logger.info("Tuning adaptive cold-start methods exclusively on validation split")
+            adaptive_tuning = tune_adaptive_cold_start_on_validation(
+                train_df=loader.train_df,
+                val_df=loader.val_df,
+                genre_matrix=genre_matrix,
+                sim_matrix=sim_matrix,
+                item_ids=item_ids,
+                svd_params=best_svd_cfg,
+                k_levels=cold_levels,
+                k=10,
+                max_val_users=args.cold_start_users,
+                positive_threshold=POSITIVE_RATING_THRESHOLD,
                 random_state=args.seed,
             )
-            lvl_pop = fit_popularity_baseline(trainset=lvl_ts)
-            lvl_counts = lvl_pop["item_counts"]
-            lvl_total = int(len(lvl_df))
+            logger.info(
+                "Frozen adaptive validation params | SVD-FoldIn reg=%s | Pop+Content=%s | Adaptive-Hybrid=%s",
+                adaptive_tuning["svd_fold_in"].get("reg_fold"),
+                adaptive_tuning["pop_content"],
+                adaptive_tuning["adaptive_hybrid"],
+            )
 
-            obs_by_u = {
-                u: [(int(r.item_id), float(r.rating)) for r in user_train_groups[u].iloc[:k_obs].itertuples()]
-                for u in cs_users
-            }
-
-            cs_recs: Dict[str, Dict[int, List[int]]] = {"M1": {}, "M2": {}, "M3": {}, "M4": {}, "M5": {}}
-            raw_svd = get_top_n_predictions(lvl_svd, lvl_ts, n=10, user_ids=cs_users)
-            for u in cs_users:
-                cs_recs["M1"][u] = [iid for iid, _ in get_popularity_recommendations(lvl_pop, user_id=u, trainset=lvl_ts, n=10)]
-                cs_recs["M2"][u] = [iid for iid, _ in raw_svd[u]]
-                cs_recs["M3"][u] = [
-                    iid for iid, _ in get_user_content_recommendations(
-                        obs_by_u[u], genre_matrix, item_ids, n=10, positive_threshold=POSITIVE_RATING_THRESHOLD
-                    )
-                ]
-                m4_pool = hybrid_recommendations(
-                    user_id=u,
-                    svd=lvl_svd,
-                    trainset=lvl_ts,
-                    genre_matrix=genre_matrix,
-                    sim_matrix=sim_matrix,
-                    item_ids=item_ids,
-                    user_interactions=obs_by_u[u],
-                    popularity_model=lvl_pop,
-                    positive_threshold=POSITIVE_RATING_THRESHOLD,
-                    alpha=best_alpha,
-                    weighting="alpha",
-                    n=args.candidate_pool_size,
-                )
-                cs_recs["M4"][u] = [iid for iid, _ in m4_pool[:10]]
-                cs_recs["M5"][u] = [
-                    iid for iid, _ in mmr_rerank(m4_pool, sim_matrix, item_ids, n=10, lambda_param=best_lambda)
-                ]
-
-            for mcode in ("M1", "M2", "M3", "M4", "M5"):
-                ev = evaluate_recommendations(
-                    cs_targets,
-                    cs_recs[mcode],
-                    k=10,
-                    all_items=all_items,
-                    sim_matrix=sim_matrix,
-                    item_ids=item_ids,
-                    item_counts=lvl_counts,
-                    total_train_interactions=lvl_total,
-                )
+        logger.info(
+            "Running controlled cold-start evaluation (levels=%s, cap=%d users, excluding val_df)",
+            cold_levels,
+            args.cold_start_users,
+        )
+        cs_result = evaluate_controlled_cold_start(
+            train_df=loader.train_df,
+            test_df=loader.test_df,
+            genre_matrix=genre_matrix,
+            sim_matrix=sim_matrix,
+            item_ids=item_ids,
+            svd_params=best_svd_cfg,
+            hybrid_alpha=best_alpha,
+            k_levels=cold_levels,
+            k=10,
+            max_eval_users=args.cold_start_users,
+            positive_threshold=POSITIVE_RATING_THRESHOLD,
+            random_state=args.seed,
+            val_df=loader.val_df,
+            mmr_lambda=best_lambda,
+            candidate_pool_size=args.candidate_pool_size,
+            item_details=loader.item_details,
+            adaptive_config=adaptive_tuning,
+        )
+        cold_start_cis = cs_result.get("cis_by_level", {})
+        cold_start_comparisons = cs_result.get("paired_comparisons", [])
+        cold_start_isolation_audit = {
+            "val_items_excluded": cs_result["val_items_excluded"],
+            "n_eval_users": cs_result["n_eval_users"],
+            "levels": cs_result["isolation_audit"],
+        }
+        cs_label_map = {
+            "Popularity": METHOD_LABELS["M1"],
+            "SVD": METHOD_LABELS["M2"],
+            "Content-Profile": METHOD_LABELS["M3"],
+            "Hybrid": METHOD_LABELS["M4"],
+            "Hybrid+MMR": METHOD_LABELS["M5"],
+            "Pop+Content": "A1: Pop+Content",
+            "SVD-FoldIn": "A2: SVD-FoldIn",
+            "Adaptive-Hybrid": "A3: Adaptive-Hybrid",
+        }
+        cs_order = (
+            "Popularity",
+            "SVD",
+            "Content-Profile",
+            "Hybrid",
+            "Hybrid+MMR",
+            "Pop+Content",
+            "SVD-FoldIn",
+            "Adaptive-Hybrid",
+        )
+        for k_obs in cold_levels:
+            lvl_metrics = cs_result["levels"].get(int(k_obs), {})
+            lvl_cis = cold_start_cis.get(int(k_obs), {})
+            for cs_key in cs_order:
+                if cs_key not in lvl_metrics:
+                    continue
+                ev = lvl_metrics[cs_key]
+                ndcg_ci = lvl_cis.get(cs_key, {}).get("ndcg@10", {})
+                ild_ci = lvl_cis.get(cs_key, {}).get("ild@10", {})
                 cold_start_rows.append(
                     {
-                        "k_obs": k_obs,
-                        "method": METHOD_LABELS[mcode],
+                        "k_obs": int(k_obs),
+                        "method": cs_label_map[cs_key],
                         "n_users": ev["n_users"],
                         "precision@10": ev["precision_at_k"],
                         "recall@10": ev["recall_at_k"],
                         "ndcg@10": ev["ndcg_at_k"],
+                        "ndcg@10_ci_low": ndcg_ci.get("ci_low"),
+                        "ndcg@10_ci_high": ndcg_ci.get("ci_high"),
                         "hit_rate@10": ev["hit_rate_at_k"],
                         "map@10": ev["map_at_k"],
                         "mrr@10": ev["mrr_at_k"],
                         "ild@10": ev["ild"],
+                        "ild@10_ci_low": ild_ci.get("ci_low"),
+                        "ild@10_ci_high": ild_ci.get("ci_high"),
                         "coverage@10": ev["catalog_coverage"],
                     }
                 )
@@ -900,6 +1361,24 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     _write_csv(os.path.join(out_dir, "summary_metrics.csv"), summary_rows)
     _write_csv(os.path.join(out_dir, "statistical_comparisons.csv"), stat_rows)
     _write_csv(os.path.join(out_dir, "cold_start_results.csv"), cold_start_rows)
+    if cold_start_cis:
+        with open(os.path.join(out_dir, "cold_start_cis.json"), "w", encoding="utf-8") as f:
+            json.dump({str(k): v for k, v in cold_start_cis.items()}, f, indent=2)
+    if cold_start_comparisons:
+        _write_csv(os.path.join(out_dir, "cold_start_comparisons.csv"), cold_start_comparisons)
+    if pool_sensitivity is not None:
+        _write_csv(os.path.join(out_dir, "validation_pool_sensitivity.csv"), pool_sensitivity["rows"])
+        with open(os.path.join(out_dir, "validation_pool_sensitivity.json"), "w", encoding="utf-8") as f:
+            json.dump(pool_sensitivity, f, indent=2)
+    if gemini_subset_summary_rows:
+        _write_csv(os.path.join(out_dir, "gemini_subset_summary.csv"), gemini_subset_summary_rows)
+        with open(os.path.join(out_dir, "gemini_subset_cis.json"), "w", encoding="utf-8") as f:
+            json.dump(gemini_subset_ci_map, f, indent=2)
+    if gemini_paired_rows:
+        _write_csv(os.path.join(out_dir, "gemini_paired_comparisons.csv"), gemini_paired_rows)
+    if gemini_response_records:
+        with open(os.path.join(out_dir, "gemini_per_user_responses.json"), "w", encoding="utf-8") as f:
+            json.dump(gemini_response_records, f, indent=2)
 
     with open(os.path.join(out_dir, "confidence_intervals.json"), "w", encoding="utf-8") as f:
         json.dump(ci_map, f, indent=2)
@@ -911,8 +1390,10 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     with open(os.path.join(out_dir, "api_telemetry.json"), "w", encoding="utf-8") as f:
         json.dump(api_telemetry_payload, f, indent=2)
 
+    train_user_set = set(int(u) for u in loader.train_df["user_id"].unique())
     config_payload = {
         "cli_args": vars(args),
+        "split_protocol": split_protocol,
         "k_values": k_values,
         "requested_methods": requested_methods,
         "frozen_hyperparameters": {
@@ -923,12 +1404,17 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             "candidate_pool_size": args.candidate_pool_size,
         },
         "validation_tuning": tuning,
+        "validation_pool_sensitivity": pool_sensitivity,
+        "adaptive_cold_start_tuning": adaptive_tuning,
         "cohort": {
             "total_test_users": len(all_test_users),
             "eligible_test_users": len(eligible_users),
             "zero_relevant_test_users": len(zero_relevant_users),
             "evaluated_users": len(eval_users),
+            "evaluated_warm_users_in_train": sum(1 for u in eval_users if u in train_user_set),
+            "evaluated_cold_users_not_in_train": sum(1 for u in eval_users if u not in train_user_set),
         },
+        "cold_start_isolation_audit": cold_start_isolation_audit,
         "split_statistics": loader.split_stats,
         "dataset_fingerprints": compute_dataset_fingerprints(),
         "provenance": collect_runtime_provenance(),

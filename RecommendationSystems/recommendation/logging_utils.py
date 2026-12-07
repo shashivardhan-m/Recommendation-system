@@ -16,8 +16,9 @@ import sys
 from typing import Any, Dict, Optional
 
 _SECRET_PATTERNS = (
-    # Google / Gemini API key format
+    # Google / Gemini API key formats (AIza... and AQ...)
     (re.compile(r"AIza[0-9A-Za-z_-]{10,}"), "[REDACTED_API_KEY]"),
+    (re.compile(r"AQ\.[0-9A-Za-z_-]{15,}"), "[REDACTED_API_KEY]"),
     # Authorization headers
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[REDACTED]"),
     # Sensitive key=value or key: value fragments

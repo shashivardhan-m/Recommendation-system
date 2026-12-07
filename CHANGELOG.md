@@ -4,7 +4,33 @@ All notable changes verified in git history and the workspace are recorded below
 
 ---
 
-## [Unreleased] — Django Security Hardening, Frontend & MLOps Reproducibility
+## [Unreleased] — Cold-Start Audit, Global Temporal Split, Pool Sensitivity & Adaptive Hybrid
+
+### Added & Evaluated
+- Added **Global Wall-Clock Temporal Split** (`ML100KLoader.split_global_temporal()` in [`data_loader.py`](RecommendationSystems/recommendation/data_loader.py) and `--split-protocol global_temporal` in [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py)) enforcing strict `max(train.ts) < min(val.ts) < min(test.ts)` bounds, executed in [`results/global_temporal/`](RecommendationSystems/experiments/results/global_temporal/).
+- Implemented shared ridge user fold-in (`score_svd_fold_in()` in [`collaborative.py`](RecommendationSystems/recommendation/collaborative.py), reused by [`services.py`](RecommendationSystems/users/services.py)) and history-dependent **`adaptive_hybrid_recommendations()`** in [`hybrid.py`](RecommendationSystems/recommendation/hybrid.py), with validation-only tuning (`tune_adaptive_cold_start_on_validation()`) and 95% CIs + Holm-Bonferroni tests (`cold_start_cis.json`, `cold_start_comparisons.csv`).
+- Added validation-only candidate pool sensitivity analysis (`--candidate-pool-sizes 20,50,100,200 --select-pool-on-validation`), executed cleanly in [`results/per_user_v2/`](RecommendationSystems/experiments/results/per_user_v2/) (`C=100, mmr_lambda=0.5` frozen prior to test) while preserving [`full_non_llm/`](RecommendationSystems/experiments/results/full_non_llm/).
+
+### Fixed
+- Fixed inconsistent `val_df` inclusion in cold-start candidate pools inside [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py) and [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py), adding explicit hidden-interaction isolation checks covering SVD, popularity, content profiles, hybrid scoring, and LLM prompts (`cold_start_isolation_audit`).
+
+---
+
+## Live Gemini `M6` Evaluation, Secret Redaction & Bug Fixes
+
+### Added & Evaluated
+- Executed verified live Gemini (`gemini-3.5-flash-lite`) `M6` reranking benchmarks while preserving `full_non_llm/`:
+  - 5-user smoke benchmark (`RecommendationSystems/experiments/results/gemini_smoke_5/`): `5/5` live successes, `$0.002714`, mean API latency `1.728 s`.
+  - 100-user controlled benchmark (`RecommendationSystems/experiments/results/gemini_100/`): `86/100` live successes, `14` `429` rate-limit fallbacks, `$0.048142`, mean API latency `2.741 s`, paired CIs (`M4`/`M5`/`M6_e2e` and `N=86` live subset), and Holm-Bonferroni tests confirming negative accuracy results (`NDCG@10` E2E `0.0739` vs. `0.0775`/`0.0801`) and partial diversity lift over `M4` (`ILD@10` `0.4178 -> 0.4775`, trailing `M5`'s `0.5378`).
+- Enhanced [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py) with `.env` loading, per-user Gemini response logging (`gemini_per_user_responses.json`), separate `E2E` vs. `live-success` summaries (`gemini_subset_summary.csv`, `gemini_subset_cis.json`), and Holm-Bonferroni paired comparisons (`gemini_paired_comparisons.csv`).
+- Updated [`config.py`](RecommendationSystems/recommendation/config.py) (`resolve_ml100k_dir` repo-root fallback) and [`logging_utils.py`](RecommendationSystems/recommendation/logging_utils.py) (`AQ.` Google AI Studio key redaction pattern).
+
+### Fixed
+- Fixed latent bug in [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py) passing `observed_by_user[u]` (`train ∪ val`) instead of strictly `held_out_by_user[u]` (`val ∪ test`) to `rerank_candidates()`, which previously triggered false leakage rejections on live `M6` runs.
+
+---
+
+## `e8d4352` — Django Security Hardening, Frontend & MLOps Reproducibility
 
 ### Added
 - **Frontend & User Experience:**

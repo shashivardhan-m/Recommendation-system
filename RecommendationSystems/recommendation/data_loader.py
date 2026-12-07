@@ -445,6 +445,134 @@ class ML100KLoader:
         }
         return self.trainset, self.valset, self.testset
 
+    def split_global_temporal(
+        self,
+        train_ratio: float = SPLIT_RATIOS[0],
+        val_ratio: float = SPLIT_RATIOS[1],
+        test_ratio: float = SPLIT_RATIOS[2],
+        positive_threshold: float = POSITIVE_RATING_THRESHOLD,
+        strict_boundary: bool = True,
+    ) -> Tuple[object, list, list]:
+        """Perform a deterministic global wall-clock 70/15/15 chronological split.
+
+        All interactions are ordered globally by ``(timestamp, user_id, item_id)``
+        so no user's training interaction occurs after any validation or test
+        interaction anywhere in the dataset (eliminating cross-user temporal leakage).
+        """
+        if self.ratings_df is None:
+            raise RuntimeError("Dataset is not loaded")
+        if any(r <= 0.0 for r in (train_ratio, val_ratio, test_ratio)):
+            raise ValueError("Split ratios must all be positive")
+        if abs((train_ratio + val_ratio + test_ratio) - 1.0) > 1e-6:
+            raise ValueError("train_ratio + val_ratio + test_ratio must sum to 1.0")
+
+        ordered = self.ratings_df.sort_values(
+            ["timestamp", "user_id", "item_id"], kind="mergesort"
+        ).reset_index(drop=True)
+
+        total_n = len(ordered)
+        idx1 = max(1, min(total_n - 2, int(round(total_n * train_ratio))))
+        idx2 = max(idx1 + 1, min(total_n - 1, int(round(total_n * (train_ratio + val_ratio)))))
+
+        if strict_boundary:
+            while idx1 < total_n - 2 and int(ordered.iloc[idx1 - 1]["timestamp"]) == int(ordered.iloc[idx1]["timestamp"]):
+                idx1 += 1
+            idx2 = max(idx2, idx1 + 1)
+            while idx2 < total_n - 1 and int(ordered.iloc[idx2 - 1]["timestamp"]) == int(ordered.iloc[idx2]["timestamp"]):
+                idx2 += 1
+
+        self.train_df = ordered.iloc[:idx1].copy().reset_index(drop=True)
+        self.val_df = ordered.iloc[idx1:idx2].copy().reset_index(drop=True)
+        self.test_df = ordered.iloc[idx2:].copy().reset_index(drop=True)
+
+        if strict_boundary and not self.train_df.empty and not self.val_df.empty and not self.test_df.empty:
+            t_train_max = int(self.train_df["timestamp"].max())
+            t_val_min = int(self.val_df["timestamp"].min())
+            t_val_max = int(self.val_df["timestamp"].max())
+            t_test_min = int(self.test_df["timestamp"].min())
+            if not (t_train_max < t_val_min and t_val_max < t_test_min):
+                raise AssertionError(
+                    f"Global temporal boundary violation: train_max={t_train_max}, "
+                    f"val=[{t_val_min}, {t_val_max}], test_min={t_test_min}"
+                )
+
+        train_pairs = set(zip(self.train_df["user_id"], self.train_df["item_id"]))
+        val_pairs = set(zip(self.val_df["user_id"], self.val_df["item_id"]))
+        test_pairs = set(zip(self.test_df["user_id"], self.test_df["item_id"]))
+
+        overlap_tv = len(train_pairs & val_pairs)
+        overlap_tt = len(train_pairs & test_pairs)
+        overlap_vt = len(val_pairs & test_pairs)
+        if overlap_tv or overlap_tt or overlap_vt:
+            raise AssertionError(
+                f"Overlapping records detected in global split: "
+                f"train-val={overlap_tv}, train-test={overlap_tt}, val-test={overlap_vt}"
+            )
+
+        reader = Reader(rating_scale=(1, 5))
+        self.trainset = Dataset.load_from_df(
+            self.train_df[["user_id", "item_id", "rating"]], reader
+        ).build_full_trainset()
+        self.valset = [
+            (int(u), int(i), float(r))
+            for u, i, r in self.val_df[["user_id", "item_id", "rating"]].itertuples(
+                index=False, name=None
+            )
+        ]
+        self.testset = [
+            (int(u), int(i), float(r))
+            for u, i, r in self.test_df[["user_id", "item_id", "rating"]].itertuples(
+                index=False, name=None
+            )
+        ]
+
+        train_users = set(int(u) for u in self.train_df["user_id"].unique())
+        val_users = set(int(u) for u in self.val_df["user_id"].unique())
+        test_users = set(int(u) for u in self.test_df["user_id"].unique())
+        train_items = set(int(i) for i in self.train_df["item_id"].unique())
+        val_items = set(int(i) for i in self.val_df["item_id"].unique())
+        test_items = set(int(i) for i in self.test_df["item_id"].unique())
+
+        self.split_stats = {
+            "protocol": "global_chronological_70_15_15",
+            "strict_timestamp_separation": bool(strict_boundary),
+            "target_ratios": {
+                "train": train_ratio,
+                "val": val_ratio,
+                "test": test_ratio,
+            },
+            "actual_ratios": {
+                "train": round(len(self.train_df) / total_n, 6) if total_n else 0.0,
+                "val": round(len(self.val_df) / total_n, 6) if total_n else 0.0,
+                "test": round(len(self.test_df) / total_n, 6) if total_n else 0.0,
+            },
+            "positive_relevance_threshold": positive_threshold,
+            "boundary_timestamps": {
+                "train_max": int(self.train_df["timestamp"].max()),
+                "val_min": int(self.val_df["timestamp"].min()),
+                "val_max": int(self.val_df["timestamp"].max()),
+                "test_min": int(self.test_df["timestamp"].min()),
+            },
+            "cold_entities": {
+                "cold_users_in_val_not_in_train": len(val_users - train_users),
+                "cold_users_in_test_not_in_train": len(test_users - train_users),
+                "cold_users_in_test_not_in_train_or_val": len(test_users - (train_users | val_users)),
+                "unseen_items_in_val_not_in_train": len(val_items - train_items),
+                "unseen_items_in_test_not_in_train": len(test_items - train_items),
+            },
+            "overlap_checks": {
+                "train_val_overlap": overlap_tv,
+                "train_test_overlap": overlap_tt,
+                "val_test_overlap": overlap_vt,
+            },
+            "splits": {
+                "train": _split_summary(self.train_df, positive_threshold),
+                "val": _split_summary(self.val_df, positive_threshold),
+                "test": _split_summary(self.test_df, positive_threshold),
+            },
+        }
+        return self.trainset, self.valset, self.testset
+
     def split_data(
         self,
         test_size: float = 0.25,

@@ -9,7 +9,12 @@ optional MMR diversity reranking.
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 
-from .collaborative import _get_rated_raw_items, get_top_n_predictions, train_svd_model
+from .collaborative import (
+    _get_rated_raw_items,
+    get_top_n_predictions,
+    score_svd_fold_in,
+    train_svd_model,
+)
 from .config import (
     HYBRID_ALPHA,
     HYBRID_WEIGHTING_STRATEGY,
@@ -294,6 +299,162 @@ def hybrid_recommendations(
         )
 
     return sorted_items[:n]
+
+
+def adaptive_hybrid_recommendations(
+    user_id: Union[int, str],
+    *,
+    svd=None,
+    trainset=None,
+    genre_matrix: Optional[np.ndarray] = None,
+    sim_matrix: Optional[np.ndarray] = None,
+    item_ids: Optional[Sequence[int]] = None,
+    user_interactions: Optional[Iterable[Tuple[int, float]]] = None,
+    popularity_model: Optional[Dict[str, Any]] = None,
+    positive_threshold: float = POSITIVE_RATING_THRESHOLD,
+    reg_fold: float = 10.0,
+    tau_cf: float = 10.0,
+    tau_cb: float = 3.0,
+    w_cf_max: float = 0.65,
+    w_cb_max: float = 0.25,
+    exclude_rated: bool = True,
+    candidate_items: Optional[Iterable[int]] = None,
+    n: int = 10,
+) -> List[Tuple[int, float]]:
+    """History-dependent adaptive hybrid combining Bayesian Popularity, Content, and SVD fold-in.
+
+    Weights transition smoothly with available user history:
+      - k = |I_u| interactions, k_+ = |{i in I_u : r_ui >= threshold}|
+      - w_cf(k) = w_cf_max * k / (k + tau_cf)
+      - w_cb(k_+) = w_cb_max * k_+ / (k_+ + tau_cb)
+      - w_pop(k, k_+) = 1.0 - w_cf(k) - w_cb(k_+)
+    Exact Popularity fallback occurs naturally at k = 0 (w_pop = 1.0).
+    """
+    if n <= 0:
+        return []
+    for name, val in (
+        ("w_cf_max", w_cf_max),
+        ("w_cb_max", w_cb_max),
+        ("tau_cf", tau_cf),
+        ("tau_cb", tau_cb),
+    ):
+        if isinstance(val, bool) or float(val) < 0.0:
+            raise ValueError(f"{name} must be non-negative")
+    if float(w_cf_max) > 1.0 or float(w_cb_max) > 1.0:
+        raise ValueError("w_cf_max and w_cb_max must be <= 1.0")
+    if isinstance(reg_fold, bool) or float(reg_fold) <= 0.0:
+        raise ValueError("reg_fold must be strictly positive")
+
+    ts = trainset if trainset is not None else getattr(svd, "trainset", None)
+    interactions = _extract_user_interactions(user_id, ts, user_interactions)
+    rated_items: Set[int] = (
+        {iid for iid, _ in interactions} if exclude_rated else set()
+    )
+    if exclude_rated and ts is not None:
+        rated_items |= _get_rated_raw_items(ts, user_id)
+
+    catalog_ids: Set[int] = set()
+    if item_ids is not None:
+        catalog_ids |= {int(iid) for iid in item_ids}
+    if ts is not None:
+        catalog_ids |= {int(ts.to_raw_iid(inner_iid)) for inner_iid in ts.all_items()}
+    if popularity_model is not None:
+        catalog_ids |= set(popularity_model.get("known_items", set()))
+
+    if not catalog_ids:
+        return []
+
+    if candidate_items is not None:
+        pool = sorted(
+            {
+                int(raw_iid)
+                for raw_iid in candidate_items
+                if int(raw_iid) in catalog_ids and int(raw_iid) not in rated_items
+            }
+        )
+    else:
+        pool = sorted(catalog_ids - rated_items)
+
+    if not pool:
+        return []
+
+    k_total = len(interactions)
+    k_pos = sum(1 for _, r in interactions if float(r) >= float(positive_threshold))
+
+    w_cf = 0.0
+    if k_total > 0 and float(w_cf_max) > 0.0:
+        denom_cf = float(k_total) + float(tau_cf)
+        w_cf = float(w_cf_max) * (float(k_total) / denom_cf) if denom_cf > 0.0 else float(w_cf_max)
+
+    w_cb = 0.0
+    if k_pos > 0 and float(w_cb_max) > 0.0:
+        denom_cb = float(k_pos) + float(tau_cb)
+        w_cb = float(w_cb_max) * (float(k_pos) / denom_cb) if denom_cb > 0.0 else float(w_cb_max)
+
+    if (w_cf + w_cb) > 1.0:
+        scale = 1.0 / (w_cf + w_cb)
+        w_cf *= scale
+        w_cb *= scale
+    w_pop = max(0.0, 1.0 - w_cf - w_cb)
+
+    pop_norm: Dict[int, float] = {}
+    if popularity_model is not None:
+        bayes = popularity_model.get("bayesian_scores", {})
+        pop_raw = {iid: float(bayes[iid]) for iid in pool if iid in bayes}
+        pop_norm = _normalize_score_dict(pop_raw)
+
+    cf_norm: Dict[int, float] = {}
+    if w_cf > 0.0 and svd is not None and ts is not None and interactions:
+        cf_raw = score_svd_fold_in(
+            svd=svd,
+            trainset=ts,
+            user_ratings=interactions,
+            candidate_items=pool,
+            reg=float(reg_fold),
+        )
+        cf_norm = _normalize_score_dict(cf_raw)
+
+    cb_norm: Dict[int, float] = {}
+    if w_cb > 0.0 and genre_matrix is not None and item_ids is not None and k_pos > 0:
+        cont_recs = get_user_content_recommendations(
+            user_interactions=interactions,
+            genre_matrix=genre_matrix,
+            item_ids=item_ids,
+            n=len(pool),
+            positive_threshold=positive_threshold,
+            exclude_rated=exclude_rated,
+            candidate_items=pool,
+        )
+        cb_norm = _normalize_score_dict({iid: float(sc) for iid, sc in cont_recs})
+
+    # Rebalance missing components cleanly while keeping convex weights
+    active_weights = {
+        "pop": w_pop if pop_norm else 0.0,
+        "cf": w_cf if cf_norm else 0.0,
+        "cb": w_cb if cb_norm else 0.0,
+    }
+    w_sum = sum(active_weights.values())
+    if w_sum <= 0.0:
+        if pop_norm:
+            active_weights = {"pop": 1.0, "cf": 0.0, "cb": 0.0}
+            w_sum = 1.0
+        else:
+            return []
+
+    eff_pop = active_weights["pop"] / w_sum
+    eff_cf = active_weights["cf"] / w_sum
+    eff_cb = active_weights["cb"] / w_sum
+
+    combined: Dict[int, float] = {}
+    for iid in pool:
+        combined[iid] = (
+            eff_pop * pop_norm.get(iid, 0.0)
+            + eff_cf * cf_norm.get(iid, 0.0)
+            + eff_cb * cb_norm.get(iid, 0.0)
+        )
+
+    ranked = sorted(combined.items(), key=lambda pair: (-pair[1], pair[0]))
+    return ranked[:n]
 
 
 def train_hybrid_system(

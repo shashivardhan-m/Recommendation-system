@@ -1,19 +1,20 @@
 # Gemini Reranker Integration Guide
 
-This document describes the architecture, security model, prompt design, validation rules, caching, telemetry, and verification evidence for [`gemini_reranker.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/gemini_reranker.py).
+This document describes the architecture, security model, prompt design, validation rules, caching, telemetry, and verification evidence for [`gemini_reranker.py`](RecommendationSystems/recommendation/gemini_reranker.py).
 
 ---
 
 ## 1. Setup & Credential Hygiene
 
 - **SDK:** Official Google GenAI Python SDK (`google-genai>=1.0.0,<4.0.0`, verified on `google-genai==3.6.1`).
-- **Environment Configuration:** Copy [`.env.example`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/.env.example) to `.env` (excluded via [`.gitignore`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/.gitignore) and [`RecommendationSystems/.gitignore`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/.gitignore)) and set:
+- **Environment Configuration:** Copy [`.env.example`](.env.example) to `.env` (excluded via [`.gitignore`](.gitignore) and [`RecommendationSystems/.gitignore`](RecommendationSystems/.gitignore)) and set:
   ```env
   GEMINI_ENABLED=True
   GOOGLE_API_KEY=your_real_key_here
-  GEMINI_MODEL=gemini-2.5-flash
+  GEMINI_MODEL=gemini-3.5-flash-lite
   ```
-- **Offline / No-Key Behavior:** The core recommendation engine ([`collaborative.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/collaborative.py), [`content_based.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/content_based.py), [`popularity.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/popularity.py), [`hybrid.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/hybrid.py), [`diversity.py`](file:///Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/recommendation/diversity.py)) operates completely without an API key. When `GOOGLE_API_KEY` / `GEMINI_API_KEY` is missing or a placeholder, `rerank_candidates()` deterministically falls back to the original hybrid ranking (`source="fallback"`, `error_type="missing_credentials"`).
+- **Model Compatibility Note:** Live verification showed that Google AI Studio rejects legacy `gemini-2.5-flash` and `gemini-2.5-flash-lite` on new API projects (`404 NOT_FOUND`), directing callers to `models/gemini-3.5-flash-lite`. Furthermore, `gemini-3.5-flash` consumes substantial output-token budget on internal thinking before emitting JSON, whereas `gemini-3.5-flash-lite` produces deterministic schema-valid JSON with `thoughts_tokens=0`.
+- **Offline / No-Key Behavior:** The core recommendation engine ([`collaborative.py`](RecommendationSystems/recommendation/collaborative.py), [`content_based.py`](RecommendationSystems/recommendation/content_based.py), [`popularity.py`](RecommendationSystems/recommendation/popularity.py), [`hybrid.py`](RecommendationSystems/recommendation/hybrid.py), [`diversity.py`](RecommendationSystems/recommendation/diversity.py)) operates completely without an API key. When `GOOGLE_API_KEY` / `GEMINI_API_KEY` is missing or a placeholder, `rerank_candidates()` deterministically falls back to the original hybrid ranking (`source="fallback"`, `error_type="missing_credentials"`).
 - **Credential Protection:** Keys are loaded solely from environment variables (or explicit argument), rejected if matching placeholder values, and never included in logs, exceptions, cache keys, response payloads, or telemetry summaries.
 
 ---
@@ -69,13 +70,17 @@ Any validation failure deterministically returns the original hybrid order with 
 ### 5.1 Mocked API, Validation, Caching & Security Tests
 
 - **Command:** `pytest -v` (or `cd RecommendationSystems && python3 -m unittest discover -s tests -v`)
-- **Result:** **`69 passed` in `pytest`** (covering all 11 mocked Gemini tests in [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py), plus the web-tier live/fallback UI tests in [`users/tests.py`](RecommendationSystems/users/tests.py): valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, secret hygiene, and distinct UI fallback/badge rendering). See also [`SECURITY.md`](SECURITY.md).
+- **Result:** **`74 passed` in `pytest`** (covering all 11 mocked Gemini tests in [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py), `AQ.`/`AIza` redaction & telemetry checks, global split / cold-start hidden-interaction isolation checks, plus the web-tier live/fallback UI tests in [`users/tests.py`](RecommendationSystems/users/tests.py): valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, secret hygiene, and distinct UI fallback/badge rendering). See also [`SECURITY.md`](SECURITY.md).
 
-### 5.2 Real-LLM Evaluation Status
+### 5.2 Real-LLM Live Evaluation Results (`gemini-3.5-flash-lite`)
 
-- **Status:** **PENDING** (real Gemini API evaluation was not executed).
-- **Observed Check:**
-  - `is_available()`: `False` (`GOOGLE_API_KEY` / `GEMINI_API_KEY` not set in environment; outbound network is also disabled in the sandbox).
-  - `run_gemini_rerank_experiment(max_requests=5)` returned:
-    `{'status': 'pending', 'reason': 'GOOGLE_API_KEY / GEMINI_API_KEY not configured; real-LLM evaluation pending', 'requests_made': 0, 'budget': 5}`.
-- **Note:** Mocked and fallback outputs are explicitly labeled (`source="mock"`, `source="fallback"`) and are never reported as genuine Gemini results. Once a valid `GOOGLE_API_KEY` is configured in `.env` in a networked environment, run `run_gemini_rerank_experiment(max_requests=10)` to execute the budget-capped live evaluation.
+Two budget-capped live API evaluations were executed against `models/gemini-3.5-flash-lite` (while preserving non-LLM baselines in `experiments/results/full_non_llm/` untouched):
+
+1. **5-User Smoke Run ([`results/gemini_smoke_5/`](RecommendationSystems/experiments/results/gemini_smoke_5/)):**
+   - Command: `cd RecommendationSystems && python3 experiments/run_benchmark.py --seed 42 --num-users 5 --methods M4,M5,M6 --gemini-budget 5 --gemini-model gemini-3.5-flash-lite --max-api-cost 0.15 --skip-cold-start --output-dir experiments/results/gemini_smoke_5`
+   - Outcome: **`5 / 5` (`100%`) live successes**, `0` fallbacks, `0` cache hits, `0` schema/ID violations (`15,392` tokens, `$0.002714`, mean API latency `1.7281 s`). All 5 responses returned exact 20-item candidate permutations.
+2. **100-User Controlled Run ([`results/gemini_100/`](RecommendationSystems/experiments/results/gemini_100/)):**
+   - Command: `cd RecommendationSystems && python3 experiments/run_benchmark.py --seed 42 --num-users 100 --methods M4,M5,M6 --gemini-budget 100 --gemini-model gemini-3.5-flash-lite --max-api-cost 0.50 --skip-cold-start --output-dir experiments/results/gemini_100`
+   - Telemetry: `status="completed"`, **`86 / 100` (`86.0%`) live successes**, **`14 / 100` (`14.0%`) fallbacks** (`failures_by_type: {"rate_limit": 14}` from `429 RESOURCE_EXHAUSTED`, across `144` total retry/call attempts), `273,546` total tokens (`257,745` prompt, `15,801` completion, `0` thinking), **`$0.048142` total cost**, mean API latency **`2.7414 s`**.
+   - Empirical Impact (see [`EXPERIMENT_RESULTS.md`](EXPERIMENT_RESULTS.md)): `M6` did **not** improve ranking accuracy over `M4` or `M5` (`NDCG@10` E2E: `0.0739` vs. `0.0775` / `0.0801`; live-only `N=86`: `0.0773` vs. `0.0815` / `0.0840`, all Holm $p > 0.17$), while modestly increasing `ILD@10` over `M4` (`+0.0598` E2E, `p_t_holm = 7.46e-11`) without matching `M5: Hybrid+MMR` (`0.5378`, `2.93 ms`, `$0`).
+- **Note:** Mocked and fallback outputs are explicitly labeled (`source="mock"`, `source="fallback"`) and are strictly segregated from `live_successes` in all reports.

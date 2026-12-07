@@ -9,9 +9,11 @@ import pandas as pd
 
 from recommendation import (
     benchmark_pipeline,
+    collaborative,
     content_based,
     data_loader,
     hybrid,
+    popularity,
 )
 
 
@@ -257,16 +259,109 @@ class TestValidationTuningAndControlledColdStart(unittest.TestCase):
             k_levels=(0, 1, 3, 5),
             k=10,
             max_eval_users=20,
+            val_df=self.loader.val_df,
         )
         self.assertEqual(cs["n_eval_users"], 20)
+        self.assertTrue(cs["val_items_excluded"])
         self.assertEqual(sorted(cs["levels"].keys()), [0, 1, 3, 5])
         for level in (0, 1, 3, 5):
             for method in ("Popularity", "SVD", "Content-Profile", "Hybrid"):
                 self.assertEqual(cs["levels"][level][method]["n_users"], 20)
+            self.assertTrue(cs["isolation_audit"][level]["val_items_excluded"])
+            self.assertTrue(cs["isolation_audit"][level]["llm_prompt_leakage_checked"])
         # At k_obs=0, Content-Profile has 0 positive interactions so produces 0 recommendations
         self.assertEqual(cs["levels"][0]["Content-Profile"]["n_recommendations"], 0)
-        # Hybrid falls back to popularity at k_obs=0
+        # Hybrid falls back to popularity/SVD bias at k_obs=0
         self.assertEqual(cs["levels"][0]["Hybrid"]["n_recommendations"], 200)
+
+    def test_global_temporal_split_strict_wall_clock_ordering(self):
+        g_loader = data_loader.load_ml100k()
+        g_loader.split_global_temporal()
+        stats = g_loader.split_stats
+        self.assertEqual(stats["protocol"], "global_chronological_70_15_15")
+        self.assertTrue(stats["strict_timestamp_separation"])
+        self.assertEqual(
+            stats["overlap_checks"],
+            {"train_val_overlap": 0, "train_test_overlap": 0, "val_test_overlap": 0},
+        )
+        self.assertEqual(
+            len(g_loader.train_df) + len(g_loader.val_df) + len(g_loader.test_df),
+            100000,
+        )
+        self.assertLess(g_loader.train_df["timestamp"].max(), g_loader.val_df["timestamp"].min())
+        self.assertLess(g_loader.val_df["timestamp"].max(), g_loader.test_df["timestamp"].min())
+        self.assertGreater(stats["cold_entities"]["cold_users_in_test_not_in_train"], 0)
+
+    def test_hidden_cold_start_interactions_are_invariant_and_isolated(self):
+        ordered = self.loader.train_df.sort_values(["user_id", "timestamp", "item_id"], kind="mergesort")
+        target_uid = 1
+        user_rows = ordered[ordered["user_id"] == target_uid]
+        k_obs = 3
+
+        # Build clean and adversarially flipped hidden train ratings (> k_obs)
+        clean_lvl = pd.concat(
+            [ordered[ordered["user_id"] != target_uid], user_rows.iloc[:k_obs]],
+            ignore_index=True,
+        )
+        poisoned_train = self.loader.train_df.copy()
+        mask_hidden = (poisoned_train["user_id"] == target_uid) & (
+            poisoned_train["item_id"].isin(set(user_rows.iloc[k_obs:]["item_id"].tolist()))
+        )
+        poisoned_train.loc[mask_hidden, "rating"] = 5.0
+        poisoned_ordered = poisoned_train.sort_values(["user_id", "timestamp", "item_id"], kind="mergesort")
+        poisoned_lvl = pd.concat(
+            [
+                poisoned_ordered[poisoned_ordered["user_id"] != target_uid],
+                poisoned_ordered[poisoned_ordered["user_id"] == target_uid].iloc[:k_obs],
+            ],
+            ignore_index=True,
+        )
+
+        pd.testing.assert_frame_equal(clean_lvl, poisoned_lvl)
+        ts_clean = benchmark_pipeline._df_to_trainset(clean_lvl)
+        pop_clean = popularity.fit_popularity_baseline(trainset=ts_clean)
+        svd_clean, _ = collaborative.train_svd_model(
+            trainset=ts_clean, n_factors=15, n_epochs=8, reg_all=0.02, random_state=42
+        )
+        obs = [(int(r.item_id), float(r.rating)) for r in user_rows.iloc[:k_obs].itertuples()]
+        obs_ids = {i for i, _ in obs}
+        val_ids = set(self.loader.val_df[self.loader.val_df["user_id"] == target_uid]["item_id"].astype(int))
+        pool = [iid for iid in self.item_ids if iid not in (obs_ids | val_ids)]
+
+        # At k=0, adaptive hybrid must match exact popularity ranking
+        pop_k0 = popularity.get_popularity_recommendations(
+            pop_clean, n=10, exclude_rated=False, candidate_items=pool
+        )
+        adap_k0 = hybrid.adaptive_hybrid_recommendations(
+            user_id=target_uid,
+            svd=svd_clean,
+            trainset=ts_clean,
+            genre_matrix=self.genre_matrix,
+            item_ids=self.item_ids,
+            user_interactions=[],
+            popularity_model=pop_clean,
+            exclude_rated=False,
+            candidate_items=pool,
+            n=10,
+        )
+        self.assertEqual([i for i, _ in adap_k0], [i for i, _ in pop_k0])
+
+        # SVD fold-in + adaptive hybrid recommendations contain zero val or obs items
+        adap_k3 = hybrid.adaptive_hybrid_recommendations(
+            user_id=target_uid,
+            svd=svd_clean,
+            trainset=ts_clean,
+            genre_matrix=self.genre_matrix,
+            item_ids=self.item_ids,
+            user_interactions=obs,
+            popularity_model=pop_clean,
+            exclude_rated=False,
+            candidate_items=pool,
+            n=10,
+        )
+        rec_ids = {i for i, _ in adap_k3}
+        self.assertEqual(len(adap_k3), 10)
+        self.assertTrue(rec_ids.isdisjoint(obs_ids | val_ids))
 
 
 if __name__ == "__main__":

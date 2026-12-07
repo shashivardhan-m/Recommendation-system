@@ -48,12 +48,15 @@ Implemented in [`gemini_reranker.py`](RecommendationSystems/recommendation/gemin
 - **Strict Structural Output Validation:** Responses must parse cleanly against `GeminiRerankOutput` and match a 1-to-1 permutation of original candidate `item_id`s—duplicate, missing, or external/invented IDs fail validation and fall back deterministically to the verified hybrid ranking.
 - **Zero Future-Data Leakage:** `_validate_user_preferences_no_leakage()` raises `ValueError` if any held-out validation/test IDs or future timestamps appear in prompt context.
 
+- **Model Artifact Integrity Verification ([`artifact_versioning.py`](RecommendationSystems/recommendation/artifact_versioning.py), [`collaborative.py`](RecommendationSystems/recommendation/collaborative.py), [`users/services.py`](RecommendationSystems/users/services.py)):** `verify_artifact_checksum()` validates filename and SHA-256 digests against `model_manifest.json` before `pickle.load()` runs for `svd_model.pkl` and `popularity_model.pkl`, rejecting tampered artifacts cleanly (`ValueError`).
+- **Docker Context Exclusion ([`.dockerignore`](.dockerignore)):** Excludes `.env`, `**/.env`, `.env.*`, and `**/.env.*` recursively so local secrets are never copied into image layers (`test ! -f /app/.env && test ! -f /app/RecommendationSystems/.env` verified inside container).
+
 ---
 
 ## 5. Historical Repository Advisory
 
-- Working tree scans detect **zero live secrets** in any tracked file.
-- Scanning historical git commits (`git log --all -p`) detected **5** historical `AIza...`-patterned strings in earlier commits predating remediation. Any keys ever committed to prior history must remain revoked/rotated in Google Cloud, and repository history should be rewritten (e.g., via `git filter-repo`) before public archival if prior commits remain accessible.
+- Working tree scans detect **zero live secrets** in any tracked file (`test_gemini_reranker.py` contains only a benign mock placeholder string, and `docker-compose.yml` uses a placeholder default for `DJANGO_SECRET_KEY`).
+- Scanning git commit history (`git rev-list --all`) confirms that pre-remediation commits **`91770f8`** (`Migrate google-generativeai to google-genai SDK with Pydantic schemas`) and **`df0d688`** each retain **2** exposed real Google `AIza...` API key occurrences in [`RecommendationSystems/users/views.py`](RecommendationSystems/users/views.py). Any previously exposed API keys must be revoked/rotated in Google AI Studio / Google Cloud, and repository history should be rewritten (e.g., via `git filter-repo` with explicit owner approval) before public release.
 
 ---
 
@@ -65,5 +68,5 @@ Security properties are verified continuously in [`users/tests.py`](Recommendati
 - Staff-only authorization, self-modification blocks, and rejection of removed hardcoded admin credentials
 - CSRF enforcement (`enforce_csrf_checks=True`) on mutations
 - HTTP `429` login rate limiting
-- Cross-user isolation across ratings, history, and PDF export
-- Prompt injection defense, held-out leakage rejection, and secret redaction in logs
+- Cross-user isolation across ratings, history, and PDF export (plus sanitized `Content-Disposition` export filenames)
+- Prompt injection defense, held-out leakage rejection, `AIza`/`AQ.` secret redaction in logs, and SHA-256 artifact tamper rejection (`75 passed` in `pytest -v`)

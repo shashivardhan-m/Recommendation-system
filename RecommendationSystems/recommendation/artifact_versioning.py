@@ -67,3 +67,43 @@ def load_model_manifest(output_dir: str = MODEL_SAVE_PATH) -> Optional[Dict[str,
         return None
     with open(manifest_path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def verify_artifact_checksum(
+    filepath: str,
+    artifact_name: str,
+    manifest_dir: Optional[str] = None,
+    require_manifest: bool = False,
+) -> bool:
+    """Verify a model artifact's SHA-256 checksum against model_manifest.json before loading.
+
+    Returns ``True`` when verified against a matching manifest record, ``False``
+    when no manifest record is present and ``require_manifest=False``, and raises
+    ``ValueError`` on filename/checksum mismatch or missing required manifest.
+    """
+    abs_path = os.path.abspath(filepath)
+    if not os.path.isfile(abs_path):
+        raise FileNotFoundError(f"Model artifact not found: {abs_path}")
+
+    target_dir = os.path.abspath(manifest_dir or os.path.dirname(abs_path))
+    manifest = load_model_manifest(target_dir)
+    if not manifest or artifact_name not in manifest.get("artifacts", {}):
+        if require_manifest:
+            raise ValueError(f"Missing manifest checksum record for artifact '{artifact_name}'")
+        return False
+
+    record = manifest["artifacts"][artifact_name]
+    expected_name = record.get("filename")
+    if expected_name and os.path.basename(abs_path) != expected_name:
+        raise ValueError(
+            f"Artifact filename mismatch for '{artifact_name}': "
+            f"expected {expected_name!r}, got {os.path.basename(abs_path)!r}"
+        )
+
+    expected_sha = str(record.get("sha256", "")).strip()
+    actual_sha = compute_file_sha256(abs_path)
+    if not expected_sha or actual_sha != expected_sha:
+        raise ValueError(
+            f"SHA-256 integrity verification failed for model artifact '{artifact_name}'"
+        )
+    return True

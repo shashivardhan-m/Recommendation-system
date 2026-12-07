@@ -14,12 +14,13 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 
-from recommendation.artifact_versioning import write_model_manifest
+from recommendation.artifact_versioning import verify_artifact_checksum, write_model_manifest
 from recommendation.collaborative import (
     get_top_n_predictions,
     load_svd_model,
     predict_rating,
     save_svd_model,
+    score_svd_fold_in,
     train_svd_model,
 )
 from recommendation.config import (
@@ -106,6 +107,7 @@ class RecommendationService:
             pop_model = None
             if os.path.isfile(pop_path):
                 try:
+                    verify_artifact_checksum(pop_path, "popularity", manifest_dir=MODEL_SAVE_PATH)
                     with open(pop_path, "rb") as f:
                         pop_model = pickle.load(f)
                 except Exception:
@@ -291,39 +293,13 @@ class RecommendationService:
         candidate_pool: Sequence[int],
     ) -> Dict[int, float]:
         """Infer latent user vector p_u via ridge regression on pretrained SVD item factors."""
-        if not user_ratings or self.svd is None or self.trainset is None:
-            return {}
-
-        qi_rows = []
-        residuals = []
-        reg = 0.5
-        mu = float(self.trainset.global_mean)
-
-        for raw_iid, rating in user_ratings:
-            try:
-                inner_iid = self.trainset.to_inner_iid(int(raw_iid))
-            except ValueError:
-                continue
-            qi_rows.append(self.svd.qi[inner_iid])
-            residuals.append(float(rating) - mu - float(self.svd.bi[inner_iid]))
-
-        if not qi_rows:
-            return {}
-
-        Q = np.vstack(qi_rows)
-        r = np.asarray(residuals, dtype=np.float64)
-        n_factors = Q.shape[1]
-        p_u = np.linalg.solve(Q.T @ Q + reg * np.eye(n_factors), Q.T @ r)
-
-        scores: Dict[int, float] = {}
-        for raw_iid in candidate_pool:
-            try:
-                inner_iid = self.trainset.to_inner_iid(int(raw_iid))
-                est = mu + float(self.svd.bi[inner_iid]) + float(self.svd.qi[inner_iid] @ p_u)
-            except ValueError:
-                est = mu
-            scores[int(raw_iid)] = float(max(1.0, min(5.0, est)))
-        return scores
+        return score_svd_fold_in(
+            svd=self.svd,
+            trainset=self.trainset,
+            user_ratings=user_ratings,
+            candidate_items=candidate_pool,
+            reg=0.5,
+        )
 
     def _score_real_user_content(
         self,

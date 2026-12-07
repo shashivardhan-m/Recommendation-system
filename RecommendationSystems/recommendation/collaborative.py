@@ -7,8 +7,9 @@ top-N unseen item recommendation, and model persistence.
 
 import os
 import pickle
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
+import numpy as np
 from surprise import SVD
 
 from .config import (
@@ -207,6 +208,68 @@ def get_top_n_predictions(
     return top_n
 
 
+def score_svd_fold_in(
+    svd: Optional[SVD],
+    trainset,
+    user_ratings: Iterable[Tuple[int, float]],
+    candidate_items: Sequence[int],
+    reg: float = 0.5,
+    clip_bounds: Tuple[float, float] = (1.0, 5.0),
+) -> Dict[int, float]:
+    """Infer a ridge-regularized latent user vector p_u on frozen SVD item factors.
+
+    Solves ``(Q^T Q + reg * I) p_u = Q^T (r - mu - b_i)`` over observed item factors ``Q``.
+    Returns ``{}`` when ``user_ratings`` has no items known to ``trainset``.
+    """
+    if isinstance(reg, bool) or float(reg) <= 0.0:
+        raise ValueError("reg must be strictly positive")
+    if svd is None or trainset is None or not user_ratings:
+        return {}
+
+    mu = float(trainset.global_mean)
+    qi_rows = []
+    residuals = []
+    for raw_iid, rating in user_ratings:
+        try:
+            inner_iid = trainset.to_inner_iid(int(raw_iid))
+        except (ValueError, TypeError):
+            continue
+        qi_rows.append(svd.qi[inner_iid])
+        residuals.append(float(rating) - mu - float(svd.bi[inner_iid]))
+
+    if not qi_rows:
+        return {}
+
+    Q = np.vstack(qi_rows)
+    r = np.asarray(residuals, dtype=np.float64)
+    n_factors = Q.shape[1]
+    p_u = np.linalg.solve(Q.T @ Q + float(reg) * np.eye(n_factors), Q.T @ r)
+
+    low, high = clip_bounds
+    default_est = float(max(low, min(high, mu)))
+
+    raw_to_inner: Dict[int, int] = {}
+    known_raws: List[int] = []
+    known_inners: List[int] = []
+    for raw_iid in candidate_items:
+        try:
+            iid = int(raw_iid)
+            inner = trainset.to_inner_iid(iid)
+            raw_to_inner[iid] = inner
+            known_raws.append(iid)
+            known_inners.append(inner)
+        except (ValueError, TypeError):
+            continue
+
+    scores: Dict[int, float] = {int(iid): default_est for iid in candidate_items}
+    if known_inners:
+        idx_arr = np.asarray(known_inners, dtype=np.intp)
+        ests = np.clip(mu + svd.bi[idx_arr] + (svd.qi[idx_arr] @ p_u), low, high)
+        for iid, est in zip(known_raws, ests):
+            scores[iid] = float(est)
+    return scores
+
+
 def save_svd_model(
     svd: SVD,
     trainset=None,
@@ -230,10 +293,14 @@ def save_svd_model(
 
 
 def load_svd_model(filepath: Optional[str] = None) -> Tuple[SVD, object]:
-    """Load persisted SVD model and trainset from disk."""
-    target_path = filepath or os.path.join(MODEL_SAVE_PATH, "svd_model.pkl")
+    """Load persisted SVD model and trainset from disk after optional manifest SHA-256 verification."""
+    from .artifact_versioning import verify_artifact_checksum
+
+    target_path = os.path.abspath(filepath or os.path.join(MODEL_SAVE_PATH, "svd_model.pkl"))
     if not os.path.isfile(target_path):
         raise FileNotFoundError(f"Saved SVD model not found at {target_path}")
+
+    verify_artifact_checksum(target_path, "svd", manifest_dir=os.path.dirname(target_path))
 
     with open(target_path, "rb") as f:
         payload = pickle.load(f)

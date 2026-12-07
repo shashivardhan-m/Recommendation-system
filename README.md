@@ -2,7 +2,7 @@
 
 A reproducible research codebase and Django recommendation workbench evaluating traditional collaborative filtering, genre-based content profiles, weighted hybrid fusion, Maximum Marginal Relevance (MMR) diversity reranking, and structured Google Gemini LLM reranking on the **MovieLens 100K** dataset.
 
-> **Evaluation Scope Notice:** All numerical performance results reported below come directly from saved execution artifacts under [`RecommendationSystems/experiments/results/`](RecommendationSystems/experiments/results/). Offline evaluation of traditional algorithms (`M1`–`M5`) is complete on the full test cohort (`N = 887` eligible users). Offline live evaluation of `M6` (Hybrid + Gemini) remains **pending** (`GOOGLE_API_KEY` unset; `api_telemetry.json` reports `status="pending"`), and this repository does not claim live Gemini performance gains where unmeasured. Mocked API, validation, and deterministic fallback paths are verified via automated tests.
+> **Evaluation Scope Notice:** All numerical performance results reported below come directly from saved execution artifacts under [`RecommendationSystems/experiments/results/`](RecommendationSystems/experiments/results/). Offline evaluation of traditional algorithms (`M1`–`M5`) is complete on the full test cohort (`N = 887` eligible users in `full_non_llm/`), and live budget-capped Gemini (`M6`, `gemini-3.5-flash-lite`) evaluation is complete on a `5`-user live smoke check (`gemini_smoke_5/`) and a controlled `100`-user cohort (`gemini_100/`: `86` live API successes, `14` rate-limit fallbacks, `$0.04814` total cost). Mocked API, validation, and deterministic fallback paths are verified via automated tests.
 
 ---
 
@@ -199,11 +199,12 @@ Results below come verbatim from [`RecommendationSystems/experiments/results/ful
 | **M3: Content-Based** | 0.0178 | 0.0216 | 0.0145 | 0.0174 | 0.0208 `[0.0169, 0.0253]` | 0.1251 | 0.0086 | 0.0547 | 0.1350 | **11.1813** | **26.93%** | 0.803 ms |
 | **M4: Hybrid** | 0.0476 | 0.0512 | 0.0413 | 0.0467 | 0.0519 `[0.0449, 0.0587]` | 0.2672 | 0.0222 | 0.1093 | 0.3987 | 9.1873 | 13.26% | 2.975 ms |
 | **M5: Hybrid+MMR** | **0.0503** | **0.0542** | **0.0417** | **0.0476** | **0.0535** `[0.0468, 0.0604]` | **0.2807** | **0.0225** | **0.1169** | 0.5221 | 9.0935 | 12.84% | 3.162 ms |
-| **M6: Hybrid+Gemini** | *Pending* | *Pending* | *Pending* | *Pending* | *Experiment pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
+| **M6: Hybrid+Gemini** | *Pending in full_non_llm* | *Pending* | *Pending* | *Pending* | *See `gemini_100` (`N=100`/`86`)* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* |
 
 Additional verified figures:
 - `M2: SVD` explicit rating prediction error on `test_df`: **`RMSE = 1.0049`**, **`MAE = 0.7986`**.
-- Note on negative/nuanced empirical findings: `M3: Content-Based` underperforms Popularity (`NDCG@10 = 0.0208` vs. `0.0443`) because 19 coarse binary genres lack fine semantic discriminability, and `M4: Hybrid` sharply reduces genre diversity (`ILD@10` drops from `0.7476` to `0.3987`) prior to MMR diversification.
+- **Live Gemini Controlled Benchmark (`N = 100`, [`experiments/results/gemini_100/`](RecommendationSystems/experiments/results/gemini_100/), `gemini-3.5-flash-lite`, `Candidate Recall@20 = 0.0976`):** On identical candidate pools and held-out targets (`86` live API successes, `14` HTTP `429` fallbacks, `$0.048142`), **`M6` does NOT improve ranking accuracy over `M4` or `M5`**. End-to-end (`N=100`): `M4` (`P@10=0.0530`, `NDCG@10=0.0775`, `ILD@10=0.4178`), `M5` (`P@10=0.0580`, `NDCG@10=0.0801`, `ILD@10=0.5378`), `M6_e2e` (`P@10=0.0520`, `R@10=0.0616`, `NDCG@10=0.0739 [0.0499, 0.1003]`, `HR@10=0.3300`, `MRR@10=0.1641`, `ILD@10=0.4775 [0.4532, 0.5014]`, mean latency `2744.14 ms`). Live-success subset (`N=86`): `M4_succ` (`NDCG@10=0.0815`, `ILD@10=0.4038`), `M5_succ` (`NDCG@10=0.0840`, `ILD@10=0.5300`), `M6_succ` (`P@10=0.0523`, `R@10=0.0649`, `NDCG@10=0.0773 [0.0502, 0.1060]`, `HR@10=0.3256`, `MRR@10=0.1710`, `ILD@10=0.4733`, mean latency `2570.70 ms`). A 5-user pre-check (`gemini_smoke_5/`) also completed (`5/5` live successes, `NDCG@10`: `M4=0.1953`, `M5=0.1895`, `M6=0.1851`).
+- Note on negative/nuanced empirical findings: `M3: Content-Based` underperforms Popularity (`NDCG@10 = 0.0208` vs. `0.0443`) because 19 coarse binary genres lack fine semantic discriminability; `M4: Hybrid` sharply reduces genre diversity (`ILD@10`: `0.7476 -> 0.3987`) prior to MMR diversification; and live `M6` fails to beat `M4`/`M5` on relevance while increasing diversity only half as much as deterministic MMR (`M5`).
 
 ---
 
@@ -222,20 +223,33 @@ Paired per-user comparisons (`N = 887`, `2000` bootstrap resamples, Holm-Bonferr
 
 **RQ1 Verdict:** Hybrid `M4` achieves statistically significant ranking accuracy improvements over both `M2` ($p_t = 0.0080$, $p_w = 0.0038$) and `M3` ($p < 10^{-14}$), and improves Wilcoxon `NDCG@10` over `M1` ($p_w = 0.0126$), though effect sizes over `M1`/`M2` are modest ($d_z \le 0.101$).
 
+**RQ2 & RQ3 Paired Live Gemini Comparisons (`N = 100` E2E & `N = 86` Live-Only, [`gemini_paired_comparisons.csv`](RecommendationSystems/experiments/results/gemini_100/gemini_paired_comparisons.csv)):**
+- `M4 -> M6_e2e` (`N=100`): `ndcg@10 Δ = -0.0036` `[-0.0112, +0.0038]` ($p_w = 1.0$); `ild@10 Δ = +0.0598` `[+0.0439, +0.0759]` ($d_z = +0.730$, **$p_t = 7.46 \times 10^{-11}$**).
+- `M5 -> M6_e2e` (`N=100`): `ndcg@10 Δ = -0.0062` `[-0.0163, +0.0032]` ($p_w = 1.0$); `ild@10 Δ = -0.0603` `[-0.0725, -0.0490]` ($d_z = -0.972$, **$p_t = 1.75 \times 10^{-15}$**).
+- `M4_succ -> M6_succ` (`N=86`): `ndcg@10 Δ = -0.0042` `[-0.0131, +0.0041]` ($p_w = 1.0$); `ild@10 Δ = +0.0695` `[+0.0518, +0.0877]` ($d_z = +0.823$, **$p_t = 6.19 \times 10^{-11}$**).
+- `M5_succ -> M6_succ` (`N=86`): `ndcg@10 Δ = -0.0067` `[-0.0180, +0.0033]` ($p_w = 1.0$); `ild@10 Δ = -0.0567` `[-0.0701, -0.0435]` ($d_z = -0.906$, **$p_t = 2.59 \times 10^{-12}$**).
+- **Verdict (Negative for RQ2):** Live Gemini reranking adds zero statistically significant accuracy gain over `M4` or `M5` in either E2E or live-success cohorts, and while `M6` lifts diversity over `M4`, deterministic `M5: Hybrid+MMR` remains superior on `ILD@10` ($p < 10^{-10}$).
+
 ---
 
-## 15. Cold-Start Evaluation
+## 15. Cold-Start Evaluation & Adaptive History Weighting
 
-Controlled cold-start results across identical targets (`N = 100` users, [`cold_start_results.csv`](RecommendationSystems/experiments/results/full_non_llm/cold_start_results.csv)):
+Controlled cold-start results across identical targets (`N = 100` users, [`per_user_v2/cold_start_results.csv`](RecommendationSystems/experiments/results/per_user_v2/cold_start_results.csv) with consistent `obs ∪ val` candidate exclusion; original [`full_non_llm/`](RecommendationSystems/experiments/results/full_non_llm/cold_start_results.csv) preserved separately):
 
-| $k_{\text{obs}}$ | M1 Popularity (`NDCG@10`) | M2 SVD (`NDCG@10`) | M3 Content (`NDCG@10` / `Cov@10`) | M4 Hybrid (`NDCG@10`) | M5 Hybrid+MMR (`NDCG@10` / `ILD@10`) |
-|---:|---:|---:|---|---:|---|
-| **0** | **0.0484** | 0.0363 | 0.0000 / 0.00% | 0.0363 | 0.0445 / **0.7836** |
-| **1** | **0.0485** | 0.0345 | 0.0118 / 8.44% | 0.0319 | 0.0290 / 0.5789 |
-| **3** | **0.0485** | 0.0349 | 0.0176 / 17.42% | 0.0308 | 0.0346 / 0.5434 |
-| **5** | **0.0486** | 0.0320 | 0.0379 / 18.25% | 0.0307 | 0.0341 / 0.5215 |
+| $k_{\text{obs}}$ | M1 Popularity (`NDCG@10`) | M2 SVD (`NDCG@10`) | M3 Content (`NDCG@10`) | M4 Hybrid (`NDCG@10`) | M5 MMR (`NDCG@10`) | A1 Pop+Content (`NDCG@10`) | A2 SVD-FoldIn (`NDCG@10`) | A3 Adaptive-Hybrid (`NDCG@10` / `HR@10` / `ILD`) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **0** | **0.0490** | 0.0370 | 0.0000 | 0.0370 | 0.0386 | **0.0490** | **0.0490** | **0.0490** / **0.270** / 0.7496 |
+| **1** | **0.0490** | 0.0359 | 0.0122 | 0.0319 | 0.0318 | 0.0428 | 0.0407 | 0.0372 / 0.220 / 0.7057 |
+| **3** | **0.0491** | 0.0363 | 0.0182 | 0.0326 | 0.0394 | 0.0449 | 0.0414 | 0.0421 / 0.250 / 0.5936 |
+| **5** | **0.0491** | 0.0351 | 0.0384 | 0.0314 | 0.0408 | 0.0460 | 0.0399 | 0.0461 / **0.320** / 0.5194 |
 
-**RQ4 Finding (Negative Result for Complex Models at Low $k$):** At `0–5` observed ratings per user, the non-personalized `M1: Popularity` baseline beats all personalized models (`M2`–`M5`) on `NDCG@10` because ML-100K exhibits steep head-item popularity skew. Meanwhile, `M3: Content-Based` climbs steeply from `0.0000` ($k=0$) to `0.0379` ($k=5$), overtaking both `M2` and `M4` at $k=5$ while expanding catalog coverage to `18.25%`.
+- **Why Popularity Leads Static Models (`M2`–`M5`) at $k \le 5$:** Top-10 Bayesian popular films average `212.0` training ratings and directly hit `171 / 898` validation users, while `38.2%` (`360/943`) of users have zero positive (`>= 4`) ratings at $k=1$ (`10.0%` at $k=3$), starving `M3` and exposing `M4` ($\alpha=0.75$ tuned on warm histories) to noisy sparse latent estimates without a popularity anchor.
+- **Adaptive Hybrid Findings (`adaptive_hybrid_recommendations`, tuned strictly on `val_df`):** At $k=0$, exact popularity fallback beats `M2`/`M4` (`p_w_holm = 0.0409`). At $k=5$, `Adaptive-Hybrid` leads all models on `Precision@10` (`0.0410` vs. `0.0320`), `Recall@10` (`0.0504` vs. `0.0465`), and `Hit Rate@10` (`0.320` vs. `0.270`) with `3.8x` higher catalog coverage (`2.97%` vs. `0.77%`), and reaches `NDCG@10 = 0.0865` vs. `M1` `0.0728` under the supplementary global temporal split (`N = 56`). **Retained Negative Results:** `M1: Popularity` still significantly beats `Adaptive-Hybrid` at $k=1$ (`p_w_holm = 0.0134`), Holm-adjusted `NDCG@10` differences vs. `M1` at $k \in \{3, 5\}$ remain non-significant (`p_w_holm >= 0.15`), and `Adaptive-Hybrid` reduces genre `ILD@10` (`0.5194` vs. `0.7463`).
+
+### Candidate Pool Sensitivity (`C ∈ {20, 50, 100, 200}`) & Supplementary Global Split
+
+- **Validation Pool Sensitivity ([`per_user_v2/validation_pool_sensitivity.csv`](RecommendationSystems/experiments/results/per_user_v2/validation_pool_sensitivity.csv)):** `Candidate Recall@C` on `val_df` increases from `0.0768` (`C=20`, `5.13 ms`, `~1,905` est. tokens/req) to `0.1461` (`C=50`, `5.32 ms`), `0.2252` (`C=100`, `5.64 ms`, `~6,510` est. tokens/req / `$1.0888` per `887u`), and `0.3461` (`C=200`, `6.33 ms`, `~12,255` est. tokens/req / `$2.0528`). Freezing **`C = 100, λ = 0.50`** on validation prior to test raises test `Candidate Recall@100` to **`0.2099`** and improves `M5: Hybrid+MMR` (`NDCG@10`: `0.0535 -> 0.0557`, `P@10`: `0.0417 -> 0.0445`, `M4->M5 p_w_holm = 0.0371`, `ILD@10 = 0.6214`) at `3.60 ms`.
+- **Supplementary Global Temporal Split ([`global_temporal/`](RecommendationSystems/experiments/results/global_temporal/)):** Strict global wall-clock bounds (`train <= 1998-02-09`, `test >= 1998-03-27`) eliminate cross-user temporal leakage, shifting SVD rating error from `RMSE = 1.0049` to `1.0411` (`MAE: 0.7986 -> 0.8335`) and making `155 / 212` (`73.1%`) eligible test users cold (`M5 NDCG@10 = 0.1901` vs. `M1 0.1875`, `M4 0.1792`, `M4->M5 p_w_holm = 0.00077`). See [`EXPERIMENT_RESULTS.md`](EXPERIMENT_RESULTS.md) and [`METHODOLOGY.md`](METHODOLOGY.md).
 
 ---
 
@@ -249,7 +263,8 @@ Controlled cold-start results across identical targets (`N = 100` users, [`cold_
 ## 17. API Cost and Latency Analysis
 
 - **Traditional Pipelines (`M1`–`M5`):** Mean inference latency ranges from **`0.083 ms`** (`M1`) to **`3.162 ms`** (`M5`, P95 `3.626 ms`) per user on CPU at `$0.00` external API cost.
-- **Gemini LLM (`M6`):** Offline live benchmark telemetry in [`api_telemetry.json`](RecommendationSystems/experiments/results/full_non_llm/api_telemetry.json) records `status = "pending"`, `total_requests = 0`, `total_tokens = 0`, `estimated_cost_usd = 0.0`, `max_api_cost_usd = 0.50` (`reason: "GOOGLE_API_KEY / GEMINI_API_KEY not configured"`). Configured pricing estimators default to `$0.15 / 1M` input tokens and `$0.60 / 1M` output tokens for `gemini-2.5-flash`. **RQ2, RQ3, and RQ5 for live `M6` remain open until a funded API key is evaluated.**
+- **Gemini LLM (`M6`, `gemini-3.5-flash-lite`):** Live `100`-user benchmark telemetry ([`gemini_100/api_telemetry.json`](RecommendationSystems/experiments/results/gemini_100/api_telemetry.json)) records `status = "completed"`, **`86` live successes**, **`14` rate-limit fallbacks** (`429 RESOURCE_EXHAUSTED` across `144` attempts), `0` cache hits, `0` mocks, mean API latency **`2.7414 s/user`** (`274.14 s` total; `~936x` slower than `M5`), **`273,546` total tokens** (`257,745` prompt + `15,801` completion), and **`$0.048142` total cost** (`$0.000481/request`, within `$0.50` cap). *(The preserved full `887`-user baseline directory `full_non_llm/` retains `M1..M5` with `M6` pending at `$0.00`.)*
+- **RQ5 Verdict:** Without relevance gains over `M4`/`M5`, listwise `M6` LLM reranking on ML-100K is **not cost- or latency-justified** relative to sub-`3.2 ms` deterministic `M5` MMR reranking.
 
 ---
 
@@ -301,7 +316,7 @@ Key application routes:
 ## 20. Testing and CI Status
 
 All automated checks run completely **offline without `GOOGLE_API_KEY`**:
-- **Test Suite (`pytest -v`):** **`69 passed, 1 warning`** (`0` failed, `0` skipped), spanning dataset integrity & leakage guards (`test_dataset_pipeline.py`), metric & statistical test correctness (`test_metrics_and_statistics.py`), core algorithms (`test_recommendation.py`), mocked Gemini API retries/schema/prompt-injection/secret-hygiene (`test_gemini_reranker.py`), MLOps reproducibility (`test_mlops_reproducibility.py`), Django auth/CSRF/rate-limiting/E2E UI (`users/tests.py`), and staff moderation security (`admins/tests.py`).
+- **Test Suite (`pytest -v`):** **`74 passed, 1 warning`** (`0` failed, `0` skipped), spanning dataset integrity & leakage guards (`test_dataset_pipeline.py`), metric & statistical test correctness (`test_metrics_and_statistics.py`), core algorithms (`test_recommendation.py`), mocked Gemini API retries/schema/prompt-injection/secret-hygiene (`test_gemini_reranker.py`), MLOps reproducibility (`test_mlops_reproducibility.py`), Django auth/CSRF/rate-limiting/E2E UI (`users/tests.py`), and staff moderation security (`admins/tests.py`).
 - **Measured Statement Coverage (Python stdlib `trace` across `pytest`):** **`2520 / 3208` statements (`78.6%`)**.
 - **Static & Migration Checks:** `python3 -m compileall -q RecommendationSystems`, `manage.py check`, `manage.py makemigrations --check --dry-run`, `flake8` lint pass, and `scripts/setup_dataset.py --verify-only` all passed cleanly.
 - **GitHub Actions CI:** Configured in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Python `3.11`, `3.12`, `3.13` + `pip-audit`).
@@ -344,10 +359,10 @@ Complete CLI flags, Docker commands, and artifact manifest schemas are detailed 
 
 ## 22. Known Limitations
 
-1. **Pending Live Gemini Benchmark:** Offline `M6` evaluation over live API calls has not yet been executed (`api_telemetry.json`: `status="pending"`), preventing empirical claims about live Gemini relevance/diversity/cost ratios.
+1. **Gemini `M6` Cohort Scope & Rate Limits:** Full-cohort `887`-user execution in `full_non_llm/` remains non-LLM (`M1..M5`); live Gemini (`M6`, `gemini-3.5-flash-lite`) was evaluated on a controlled `100`-user slice (`86` live successes, `14` HTTP `429` rate-limit fallbacks, `$0.04814`), establishing negative empirical accuracy results within budget without burning unnecessary full-cohort API quota.
 2. **Coarse 19-Genre Content Features:** `u.item` lacks synopses, cast, directors, or tags, limiting `M3` accuracy.
-3. **Cross-User Timestamp Window:** Per-user chronological splits enforce within-user temporal causality, not a single global timestamp cutoff across users.
-4. **Popularity & Survivorship Skew:** ML-100K omits users with `<20` ratings, and `108` catalog items never appear in the `70%` chronological training split.
+3. **Cross-User Timestamp Leakage:** Under per-user chronological splits, all splits share the `1997-09` to `1998-04` window (`RMSE = 1.0049`); the supplementary strict global temporal split removes cross-user leakage (`RMSE = 1.0411`) and places `73.1%` cold users in the future test window.
+4. **Adaptive Cold-Start Bounds:** At `k_obs = 1`, `M1: Popularity` retains a statistically significant advantage (`p_w_holm = 0.0134`), and Holm-corrected `NDCG@10` differences at `k ∈ {3, 5}` remain non-significant (`p_w_holm >= 0.15`).
 5. **Single-Process Cache Rate Limiting:** Django rate limits rely on `LocMemCache` unless replaced by a shared backend (e.g., Redis) in multi-worker production.
 
 See [LIMITATIONS.md](LIMITATIONS.md) for the full analysis.
@@ -356,9 +371,9 @@ See [LIMITATIONS.md](LIMITATIONS.md) for the full analysis.
 
 ## 23. Future Research Directions
 
-- Execute budget-capped live `M6` Gemini 2.5 Flash experiments (`--gemini-budget 100 --max-api-cost 0.50`) and compare `M6` vs. `M4` and `M5` via paired Holm-Bonferroni tests.
+- Test prompt-engineered or multi-shot `M6` variants on richer side-information datasets (beyond 19 binary genres) and evaluate Gemini API quota pacing to eliminate the `14%` HTTP `429` fallback rate.
 - Enrich item representations with textual synopses / dense sentence embeddings to test whether richer content features reduce `M3` vs. `M1` cold-start deficits.
-- Evaluate sensitivity under **global wall-clock chronological splits** (eliminating cross-user future information) and extend testing to larger benchmarks (e.g., MovieLens 1M / Amazon Reviews).
+- Evaluate adaptive history-weighted hybrid with post-hoc MMR diversification and extend global temporal testing to larger benchmarks (e.g., MovieLens 1M / Amazon Reviews).
 - Benchmark prompt-level listwise vs. pairwise LLM reranking and calibration of explanation faithfulness.
 
 ---

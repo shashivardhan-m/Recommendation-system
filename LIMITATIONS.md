@@ -16,27 +16,32 @@ This document catalogs the verified data, algorithmic, evaluation, LLM, and depl
    After chronological `70/15/15` per-user splitting, `train_df` covers `1,574` of `1,682` items (`70,042` interactions), leaving `108` catalog movies with zero training interactions. Pure collaborative (`M2`) and popularity (`M1`) scorers cannot personalize these items from training signals alone.
 4. **Missing-Not-At-Random (MNAR) Implicit Assumption:**
    Top-$K$ ranking metrics treat all unrated items in `test_df` as non-relevant negatives, even though missing interactions primarily reflect lack of user exposure rather than negative preference.
-5. **Cross-User Temporal Overlap:**
-   Chronological splitting enforces *within-user* temporal order ($t_{\text{train}}(u) \le t_{\text{val}}(u) \le t_{\text{test}}(u)$), not a single global wall-clock boundary. Across users, all three splits span `1997-09-20` to `1998-04-22` UTC; another user's later training interaction can influence shared SVD item factors or global popularity statistics when predicting an earlier user's test slate.
+5. **Cross-User Temporal Overlap (Quantified via Supplementary Global Split):**
+   Per-user chronological splitting enforces *within-user* temporal order ($t_{\text{train}}(u) \le t_{\text{val}}(u) \le t_{\text{test}}(u)$) while sharing global wall-clock bounds (`1997-09-20` to `1998-04-22` UTC). Under the supplementary strictly wall-clock-ordered `global_temporal` split (`train <= 1998-02-09`, `test >= 1998-03-27`), SVD explicit-rating error rises from `RMSE = 1.0049` (`MAE = 0.7986`) to `RMSE = 1.0411` (`MAE = 0.8335`), and `155 / 212` (`73.1%`) eligible test users have zero training history, elevating popularity baselines (`M1` `P@10 = 0.2000`) relative to warm personalization.
 
 ---
 
 ## 2. Algorithmic & Candidate-Pool Constraints
 
-1. **Two-Stage Reranking Ceiling (`Candidate Recall@20 = 0.0763`):**
-   Both `M5` (MMR) and `M6` (Gemini) rerank `M4`'s top-`20` hybrid candidate list (`experiments/results/full_non_llm/summary_metrics.csv`). Reranking cannot retrieve relevant movies omitted from those `20` candidates.
-2. **Popularity Dominance in Head-Heavy Cold-Start Regimes:**
-   In controlled cold-start evaluation (`k_obs ∈ {0, 1, 3, 5}`, `N = 100`), non-personalized `M1: Popularity` (`NDCG@10 = 0.0484–0.0486`) outperforms `M2` (`0.0320–0.0363`), `M4` (`0.0307–0.0363`), and `M5` (`0.0290–0.0445`). Personalization from `<= 5` ratings underperforms blockbuster popularity priors unless richer side information is available.
+1. **Two-Stage Reranking Ceiling (`Candidate Recall@20 = 0.0763` -> Sensitivity up to `C = 200`):**
+   Initial runs reranked `M4`'s top-`20` pool (`Candidate Recall@20 = 0.0763`), leaving >92% of relevant held-out test items (`mean 8.04` relevant items/user across `~1,592` unseen items) outside the reranker stage. Validation-only sensitivity analysis (`20, 50, 100, 200`) shows `Candidate Recall` grows from `0.0768` (`C=20`) to `0.2252` (`C=100`) and `0.3461` (`C=200`), yet reranking `C = 200` degrades validation `M5` `NDCG@10` (`0.0554 -> 0.0550`) due to tail noise while scaling LLM prompts to `~12,255` est. tokens/req (`~$2.05 / 887 users`). Freezing `C = 100, mmr_lambda = 0.50` improves test `Candidate Recall@100` to `0.2099` (`M5 NDCG@10 = 0.0557`, `per_user_v2/`).
+2. **Adaptive Hybrid Cold-Start Bounds:**
+   While `A3: Adaptive-Hybrid` beats `M2`/`M4` at $k_{\text{obs}} \in \{0, 3, 5\}$ and surpasses `M1` on `Precision@10` (`0.0410` vs `0.0320`), `Recall@10` (`0.0504` vs `0.0465`), and `Hit Rate@10` (`0.32` vs `0.27`) at $k_{\text{obs}}=5$ (`per_user_v2/`), three honest limitations remain:
+   - At $k_{\text{obs}}=1$, non-personalized `M1: Popularity` still significantly outperforms `Adaptive-Hybrid` (`NDCG@10 = 0.0490` vs `0.0372`, `p_w_holm = 0.0134`) because 38.2% of users lack positive (`>= 4`) signals at step 1.
+   - Across $k_{\text{obs}} \in \{3, 5\}$, accuracy differences vs. `M1: Popularity` are not statistically significant after Holm-Bonferroni correction (`p_w_holm >= 0.15`), and blending genre content lowers intra-list diversity (`ILD@10`: `0.5194–0.7057` vs `0.746–0.750` for `M1`) unless followed by MMR.
+   - Controlled cold-start validation tuning draws from warm users truncated to $k_{\text{obs}}$; true first-time visitors cannot provide $5$ pre-existing ratings without an onboarding interaction step.
 3. **Online Web-User SVD Approximation:**
-   For newly registered Django users rating movies inside the web app, `RecommendationService._score_svd_fold_in()` infers a closed-form ridge user vector ($\lambda = 0.5$) over frozen `train_df` item factors (`Q`) rather than retraining matrix factorization end-to-end on each HTTP request.
+   For newly registered Django users rating movies inside the web app, `RecommendationService._score_svd_fold_in()` calls shared `score_svd_fold_in()` (`reg = 0.5`) over frozen `train_df` item factors (`Q`).
 
 ---
 
-## 3. Gemini LLM Evaluation Status
+## 3. Gemini LLM Evaluation Scope & Constraints
 
-1. **Live Offline Benchmark Pending (`M6`):**
-   Because `GOOGLE_API_KEY` / `GEMINI_API_KEY` is unset in the test and sandbox environment, live `M6` execution is explicitly recorded as **pending** (`api_telemetry.json`: `status="pending"`, `total_requests=0`). Mocked API and fallback validation tests pass cleanly (`test_gemini_reranker.py`), but **empirical claims comparing live Gemini quality vs. `M4`/`M5` are not made until live evaluation runs.**
-2. **Per-Item vs. List-Level Explanations:**
+1. **Controlled `100`-User Live Sample vs. Full `887`-User Cohort:**
+   Full `887`-user baseline metrics in `experiments/results/full_non_llm/` remain `M1..M5` only, while live Gemini (`M6`, `gemini-3.5-flash-lite`) was evaluated on a `5`-user smoke sample (`5/5` successes) and a controlled `100`-user cohort (`gemini_100/`: `$0.048142`, well inside `--max-api-cost 0.50`). Because paired statistical comparisons on `N = 100` (`N = 86` live successes) showed zero accuracy improvement over `M4`/`M5` ($p_w > 0.17$), running `M6` across all `887` users was unnecessary.
+2. **Free/Tier Rate-Limit Fallbacks (`14.0%`) & Legacy Model Deprecation:**
+   Live API calls to `gemini-2.5-flash` and `gemini-2.5-flash-lite` returned `404 NOT_FOUND` on this Google AI Studio project (`no longer available to new users`), requiring `gemini-3.5-flash-lite`. During the `100`-user live run, `14 / 100` requests hit HTTP `429 RESOURCE_EXHAUSTED` beyond retry limits (`144` total attempts) and deterministically fell back to `M4`, motivating separate `E2E` (`N = 100`) vs. `live-success` (`N = 86`) reporting.
+3. **Per-Item vs. List-Level Explanations:**
    In live reranking, Gemini outputs one structured `rationale` summarizing its listwise reordering over candidate metadata, while card-level explanations in the web UI combine factual MovieLens training counts, SVD/content component scores, and matched liked titles/genres.
 
 ---

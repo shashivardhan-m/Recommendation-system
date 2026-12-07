@@ -1,0 +1,98 @@
+{
+  "gemini_evaluation": {
+    "requested": true,
+    "status": "completed",
+    "budget": 100,
+    "max_api_cost_usd": 0.5,
+    "model": "gemini-3.5-flash-lite",
+    "reason": null,
+    "subset_size": 100,
+    "e2e_subset_size": 100,
+    "successful_subset_size": 86,
+    "fallback_count": 14,
+    "fallback_rate": 0.14,
+    "successful_only_metrics": {
+      "precision_at_k": 0.05232558139534884,
+      "recall_at_k": 0.06487004502565379,
+      "ndcg_at_k": 0.0772729196338401,
+      "hit_rate_at_k": 0.32558139534883723,
+      "map_at_k": 0.03684154669619786,
+      "mrr_at_k": 0.1709902177925434,
+      "catalog_coverage": 7.074910820451843,
+      "ild": 0.47330641105134913,
+      "novelty": 9.104687930649874,
+      "popularity_bias": 160.2906976744186,
+      "n_users": 86,
+      "n_zero_relevant_users": 0,
+      "n_recommendations": 860
+    },
+    "end_to_end_metrics": {
+      "precision_at_k": 0.05199999999999999,
+      "recall_at_k": 0.061576459273440694,
+      "ndcg_at_k": 0.07387595714445755,
+      "hit_rate_at_k": 0.33,
+      "map_at_k": 0.03458769841269842,
+      "mrr_at_k": 0.16409126984126984,
+      "catalog_coverage": 7.312722948870393,
+      "ild": 0.4775404841956017,
+      "novelty": 9.109903430894938,
+      "popularity_bias": 158.94299999999998,
+      "n_users": 100,
+      "n_zero_relevant_users": 0,
+      "n_recommendations": 1000
+    },
+    "subset_traditional_comparison": {
+      "M4": {
+        "precision_at_k": 0.053,
+        "recall_at_k": 0.06190979260677402,
+        "ndcg_at_k": 0.07750485366566048,
+        "hit_rate_at_k": 0.35,
+        "map_at_k": 0.03680853174603174,
+        "mrr_at_k": 0.17838492063492062,
+        "catalog_coverage": 7.431629013079667,
+        "ild": 0.4177888649044238,
+        "novelty": 9.189053811481344,
+        "popularity_bias": 151.90699999999998,
+        "n_users": 100,
+        "n_zero_relevant_users": 0,
+        "n_recommendations": 1000
+      },
+      "M5": {
+        "precision_at_k": 0.05799999999999999,
+        "recall_at_k": 0.06671310938803199,
+        "ndcg_at_k": 0.08011710842313713,
+        "hit_rate_at_k": 0.38,
+        "map_at_k": 0.035997034832451494,
+        "mrr_at_k": 0.18551984126984122,
+        "catalog_coverage": 6.837098692033294,
+        "ild": 0.5378018673771947,
+        "novelty": 9.098199872148449,
+        "popularity_bias": 163.23299999999998,
+        "n_users": 100,
+        "n_zero_relevant_users": 0,
+        "n_recommendations": 1000
+      }
+    }
+  },
+  "telemetry": {
+    "total_requests": 100,
+    "live_successes": 86,
+    "cache_hits": 0,
+    "mock_successes": 0,
+    "fallbacks": 14,
+    "total_attempts": 144,
+    "mean_latency_seconds": 2.741391,
+    "total_latency_seconds": 274.139122,
+    "prompt_tokens": 257745,
+    "completion_tokens": 15801,
+    "thoughts_tokens": 0,
+    "total_tokens": 273546,
+    "estimated_cost_usd": 0.04814235,
+    "models_used": {
+      "gemini-3.5-flash-lite": 100
+    },
+    "failures_by_type": {
+      "rate_limit": 14
+    }
+  }
+}

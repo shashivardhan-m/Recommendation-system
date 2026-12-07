@@ -20,14 +20,26 @@ def _default_dataset_dir() -> str:
     return base_ml_dir
 
 
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+
+
 def resolve_ml100k_dir(path: Optional[str] = None) -> str:
     """Resolve a MovieLens 100K directory from an explicit path, file path, or config."""
     candidate = path or DATASET_PATH
     if os.path.isfile(candidate):
         return os.path.dirname(os.path.abspath(candidate))
+    if os.path.isfile(os.path.join(candidate, 'u.data')):
+        return os.path.abspath(candidate)
     nested = os.path.join(candidate, 'ml-100k')
     if os.path.isdir(nested) and os.path.isfile(os.path.join(nested, 'u.data')):
         return os.path.abspath(nested)
+    # Handle relative paths specified from repository root (e.g. .env ML_100K_PATH=RecommendationSystems/ml-100k)
+    if not os.path.isabs(candidate):
+        repo_rel = os.path.abspath(os.path.join(_REPO_ROOT, candidate))
+        if os.path.isfile(repo_rel):
+            return os.path.dirname(repo_rel)
+        if os.path.isfile(os.path.join(repo_rel, 'u.data')):
+            return repo_rel
     return os.path.abspath(candidate)
 
 

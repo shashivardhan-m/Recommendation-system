@@ -1,7 +1,9 @@
 .git
 .gitignore
 .env
+**/.env
 .env.*
+**/.env.*
 *.sqlite3
 *.log
 __pycache__

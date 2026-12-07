@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import logging
+import re
 
 from django.contrib import messages
 from django.contrib.auth import authenticate, get_user_model, login, logout
@@ -537,8 +538,9 @@ def export_pdf(request):
         logger.error("PDF generation failed for user %s", request.user.username)
         return HttpResponse("Failed to generate PDF report.", status=500, content_type="text/plain")
 
+    safe_username = re.sub(r"[^A-Za-z0-9._-]", "_", request.user.username) or "user"
     response = HttpResponse(pdf_buffer.getvalue(), content_type="application/pdf")
     response["Content-Disposition"] = (
-        f'attachment; filename="recommendations_{request.user.username}.pdf"'
+        f'attachment; filename="recommendations_{safe_username}.pdf"'
     )
     return response

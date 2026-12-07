@@ -6,8 +6,15 @@ import os
 import tempfile
 import unittest
 
-from recommendation.artifact_versioning import ARTIFACT_SCHEMA_VERSION, load_model_manifest
+from unittest.mock import patch
+
+from recommendation.artifact_versioning import (
+    ARTIFACT_SCHEMA_VERSION,
+    load_model_manifest,
+    verify_artifact_checksum,
+)
 from recommendation.collaborative import load_svd_model, predict_rating
+from recommendation.config import resolve_ml100k_dir
 from recommendation.data_loader import compute_file_sha256
 from recommendation.logging_utils import (
     SecretRedactingFilter,
@@ -17,6 +24,7 @@ from recommendation.logging_utils import (
 from experiments.run_benchmark import parse_args, run_benchmark
 from scripts.setup_dataset import verify_and_setup_dataset
 from scripts.train_models import train_and_persist_models
+from users.research_data import load_experiment_results
 
 
 class TestSecretSafeStructuredLogging(unittest.TestCase):
@@ -27,6 +35,13 @@ class TestSecretSafeStructuredLogging(unittest.TestCase):
         self.assertNotIn(fake_key, cleaned)
         self.assertNotIn("secret_jwt_token_value", cleaned)
         self.assertNotIn("MySecretPass123!", cleaned)
+        self.assertIn("[REDACTED", cleaned)
+
+    def test_redacts_google_ai_studio_aq_keys(self):
+        fake_aq_key = "AQ." + "FakeAIStudioToken_1234567890"
+        raw = f"GOOGLE_API_KEY={fake_aq_key} header x-goog-api-key: {fake_aq_key}"
+        cleaned = redact_secrets(raw)
+        self.assertNotIn(fake_aq_key, cleaned)
         self.assertIn("[REDACTED", cleaned)
 
     def test_json_formatter_emits_valid_redacted_json(self):
@@ -122,3 +137,39 @@ class TestDatasetAndArtifactReproducibility(unittest.TestCase):
             self.assertIn("u.data", cfg["dataset_fingerprints"])
             self.assertIn("provenance", cfg)
             self.assertIn("python_version", cfg["provenance"])
+
+    def test_resolve_ml100k_dir_supports_repo_root_relative_env(self):
+        with patch.dict(os.environ, {"ML_100K_PATH": "RecommendationSystems/ml-100k"}):
+            resolved = resolve_ml100k_dir()
+        self.assertTrue(os.path.isdir(resolved), f"Resolved path does not exist: {resolved}")
+        self.assertTrue(os.path.isfile(os.path.join(resolved, "u.data")))
+
+    def test_research_data_loads_completed_gemini_100_run(self):
+        payload = load_experiment_results("gemini_100")
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["run_name"], "gemini_100")
+        self.assertFalse(payload["gemini_pending"])
+        codes = {row["method_code"] for row in payload["summary_metrics"]}
+        self.assertEqual(codes, {"M4", "M5", "M6"})
+        telem = payload["api_telemetry"].get("telemetry", {})
+        self.assertEqual(telem.get("live_successes"), 86)
+        self.assertEqual(telem.get("fallbacks"), 14)
+
+    def test_tampered_model_artifact_rejected_by_checksum_verifier(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = train_and_persist_models(
+                output_dir=tmpdir,
+                seed=42,
+                n_factors=15,
+                n_epochs=5,
+                version_tag="1.0.0-sec",
+            )
+            self.assertTrue(verify_artifact_checksum(res["svd_path"], "svd", manifest_dir=tmpdir, require_manifest=True))
+            # Corrupt one byte of persisted SVD model and verify load_svd_model rejects it
+            with open(res["svd_path"], "r+b") as handle:
+                data = bytearray(handle.read())
+                data[-1] ^= 0xFF
+                handle.seek(0)
+                handle.write(data)
+            with self.assertRaises(ValueError):
+                load_svd_model(res["svd_path"])
