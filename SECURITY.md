@@ -17,7 +17,8 @@ This document details the security controls, authentication boundaries, LLM prom
   - Staff accounts cannot activate/deactivate/delete themselves or modify superusers.
 - **CSRF & State-Changing POST Enforcement:** Account activation, deactivation, deletion, user/admin logout, onboarding updates, movie rating saves, recommendation requests, history deletions, and PDF exports require `POST` with valid Django CSRF tokens.
 - **Strict User Data Isolation:** `UserGenrePreference`, `UserMovieRating`, `RecommendationHistory`, `session["last_recommendations"]`, and `export_pdf` scope every query strictly to `request.user`. Cross-user access tests verify `User B` cannot view, delete, or export `User A`'s recommendations or ratings.
-- **Cookie & Header Hardening ([`settings.py`](RecommendationSystems/Recommendation_Systems/settings.py)):** `DEBUG` defaults to `False`; `ALLOWED_HOSTS` rejects wildcard `"*"` and defaults to `127.0.0.1,localhost`; sets `SESSION_COOKIE_HTTPONLY = True`, `CSRF_COOKIE_HTTPONLY = True`, `SameSite = "Lax"`, `SECURE_CONTENT_TYPE_NOSNIFF = True`, `X_FRAME_OPTIONS = "DENY"`, and env-gated HTTPS flags (`DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SECURE_COOKIES`).
+- **Cookie, HSTS & Header Hardening ([`settings.py`](RecommendationSystems/Recommendation_Systems/settings.py)):** `DEBUG` defaults to `False`; `ALLOWED_HOSTS` rejects wildcard `"*"` and defaults to `127.0.0.1,localhost`; sets `SESSION_COOKIE_HTTPONLY = True`, `CSRF_COOKIE_HTTPONLY = True`, `SameSite = "Lax"`, `SECURE_CONTENT_TYPE_NOSNIFF = True`, `X_FRAME_OPTIONS = "DENY"`, env-gated HTTPS flags (`DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SECURE_COOKIES`), env-gated HSTS (`DJANGO_SECURE_HSTS_SECONDS`, `DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS`, `DJANGO_SECURE_HSTS_PRELOAD`), and proxy TLS header support (`DJANGO_TRUST_X_FORWARDED_PROTO`).
+- **Production WSGI Container ([`Dockerfile`](Dockerfile), [`wsgi.py`](RecommendationSystems/Recommendation_Systems/wsgi.py)):** Runs as non-root `appuser` serving `Recommendation_Systems.wsgi:application` through `gunicorn` (`25.3.0`, 2 workers / 4 threads) after `collectstatic`, replacing Django's development `runserver`.
 
 ---
 
@@ -35,7 +36,8 @@ Cache-backed sliding-window rate limiting (`is_rate_limited`, `rate_limit_respon
 
 ## 3. Secret Management & Secret-Redacting Logging
 
-- **Environment-Only Credentials:** `DJANGO_SECRET_KEY` and `GOOGLE_API_KEY` / `GEMINI_API_KEY` load solely from environment variables / `.env` (excluded via `.gitignore` and `RecommendationSystems/.gitignore`; placeholders only in `.env.example`).
+- **Environment-Only Credentials & Git Exclusions:** `DJANGO_SECRET_KEY` and `GOOGLE_API_KEY` / `GEMINI_API_KEY` load solely from environment variables / `.env` (excluded via [`.gitignore`](.gitignore) and [`RecommendationSystems/.gitignore`](RecommendationSystems/.gitignore) alongside `.env.*`, `local_settings.py`, `*.pem`, `*.key`, `secrets.*`, `*.sqlite3`, `*.db`, `*.log`, and `*.pkl`; placeholders only in [`.env.example`](.env.example)).
+- **CI Automated Secret Scanning ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Dedicated `secret-scan` job enforces zero tracked `.env*` files, scans tracked text files for API/token/private-key patterns, and runs `gitleaks/gitleaks-action@v2` on incoming commits.
 - **Log Redaction ([`logging_utils.py`](RecommendationSystems/recommendation/logging_utils.py)):** `SecretRedactingFilter` automatically masks `AIza...` keys, `Bearer ...` tokens, `GOOGLE_API_KEY=...`, `GEMINI_API_KEY=...`, `DJANGO_SECRET_KEY=...`, and `password=...` values across Django root logging, training CLIs, and benchmark logs before emission.
 - **Cache-Key Hygiene:** `gemini_reranker.make_cache_key()` hashes prompt metadata with SHA-256 while excluding API credentials.
 
@@ -53,20 +55,36 @@ Implemented in [`gemini_reranker.py`](RecommendationSystems/recommendation/gemin
 
 ---
 
-## 5. Historical Repository Advisory
+## 5. Historical Repository Advisory & Safe `git-filter-repo` Procedure
 
-- Working tree scans detect **zero live secrets** in any tracked file (`test_gemini_reranker.py` contains only a benign mock placeholder string, and `docker-compose.yml` uses a placeholder default for `DJANGO_SECRET_KEY`).
-- Scanning git commit history (`git rev-list --all`) confirms that pre-remediation commits **`91770f8`** (`Migrate google-generativeai to google-genai SDK with Pydantic schemas`) and **`df0d688`** each retain **2** exposed real Google `AIza...` API key occurrences in [`RecommendationSystems/users/views.py`](RecommendationSystems/users/views.py). Any previously exposed API keys must be revoked/rotated in Google AI Studio / Google Cloud, and repository history should be rewritten (e.g., via `git filter-repo` with explicit owner approval) before public release.
+- **Working Tree Scan:** Full working-tree scan across workspace files detected **zero real secrets** (`test_gemini_reranker.py` contains only a benign synthetic test string, and `docker-compose.yml` uses a non-production placeholder default). In this local restored snapshot, `.git` metadata is absent (`git_dir_exists: False`), so local blob scanning could not re-inspect historical commits directly here.
+- **Previously Identified Exposed Credentials (NOT Confirmed Revoked):** Prior Git history inspection recorded in [`FINAL_VERIFICATION_REPORT.md`](FINAL_VERIFICATION_REPORT.md) confirmed that pre-remediation commits **`91770f8`** (`Migrate google-generativeai to google-genai SDK with Pydantic schemas`) and **`df0d688`** each retain **2** exposed real Google `AIza...` API key occurrences in [`RecommendationSystems/users/views.py`](RecommendationSystems/users/views.py). **Do not assume these credentials are revoked until confirmed by the repository owner.**
+- **Owner Action — Credential Revocation First:** Immediately revoke/delete all previously exposed Google API keys in Google AI Studio / Google Cloud Console (`APIs & Services -> Credentials`).
+- **Safe `git-filter-repo` Cleanup Procedure (Run ONLY With Explicit Owner Approval):**
+  1. Create a fresh mirror clone and backup before any rewrite:
+     ```bash
+     git clone --mirror https://github.com/shashivardhan-m/Recommendation-system.git recsys-mirror.git
+     cd recsys-mirror.git
+     ```
+  2. Install `git-filter-repo` (`pip install git-filter-repo`) and prepare a temporary `expressions.txt` file containing `literal:<EXPOSED_KEY>==>REDACTED_REVOKED_KEY` (never commit `expressions.txt` and delete it immediately after).
+  3. Rewrite history safely:
+     ```bash
+     git filter-repo --replace-text expressions.txt --force
+     ```
+  4. Verify zero historical occurrences remain:
+     ```bash
+     git log --all -p -S "<PREFIX_OR_MATCH>"
+     ```
+  5. Coordinate with all collaborators, then push only with explicit owner approval (`git push --force --all && git push --force --tags`) and purge any cached PR/fork references via GitHub Support if needed.
 
 ---
 
-## 6. Automated Security Verification
+## 6. Dependency Audit (`pip-audit`) & Automated Verification
 
-Security properties are verified continuously in [`users/tests.py`](RecommendationSystems/users/tests.py), [`admins/tests.py`](RecommendationSystems/admins/tests.py), [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py), and [`test_mlops_reproducibility.py`](RecommendationSystems/tests/test_mlops_reproducibility.py), covering:
-- PBKDF2 hashing and server-side registration validation (including mass-assignment resistance)
-- Inactive/pending account blocking and POST-only logout
-- Staff-only authorization, self-modification blocks, and rejection of removed hardcoded admin credentials
-- CSRF enforcement (`enforce_csrf_checks=True`) on mutations
-- HTTP `429` login rate limiting
-- Cross-user isolation across ratings, history, and PDF export (plus sanitized `Content-Disposition` export filenames)
-- Prompt injection defense, held-out leakage rejection, `AIza`/`AQ.` secret redaction in logs, and SHA-256 artifact tamper rejection (`75 passed` in `pytest -v`)
+- **Dependency Vulnerability Remediation (`pip-audit`):**
+  - Auditing legacy pinned `requirements-lock.txt` (`django==6.0.3`, `python-dotenv==1.1.0`) in an isolated Python venv flagged **`37` vulnerability entries across `2` packages**: **`django==6.0.3`** (`18` distinct `PYSEC-2026-*` advisories, fixed in `>=6.0.8`) and **`python-dotenv==1.1.0`** (`PYSEC-2026-2270` cross-device symlink overwrite, fixed in `>=1.2.2`).
+  - Upgraded minimum bounds in [`requirements.txt`](requirements.txt) (`Django>=6.0.8,<6.1`, `gunicorn>=23.0.0,<26.0.0`, `python-dotenv>=1.2.2,<2.0.0`) and refreshed [`requirements-lock.txt`](requirements-lock.txt) (`Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`). Re-running `pip-audit -r requirements-lock.txt` returned **`No known vulnerabilities found`** (`exit 0`).
+- **Automated Security & Deployment Verification:**
+  - `pytest --cov` (verified `2026-12-07` in isolated Python `3.12.9` venv): **`78 passed, 1 warning`** (`0` failed, `0` skipped; **`79%` statement coverage = `2,853 / 3,597` statements**) covering PBKDF2 auth, pending-user blocks, staff-only authorization, self-protection, CSRF enforcement, HTTP `429` rate limiting, cross-user isolation + sanitized PDF export filenames, prompt-injection defense, leakage blocks, `AIza`/`AQ.` log redaction, and SHA-256 artifact tamper rejection.
+  - `python -m compileall -q .`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` CVEs), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS flags `W005, W021` when `DJANGO_SECRET_KEY`, `DJANGO_SECURE_SSL_REDIRECT=True`, `DJANGO_SECURE_COOKIES=True`, and `DJANGO_SECURE_HSTS_SECONDS=31536000` are enabled).
+  - Gunicorn Docker container (`python:3.12-slim`, non-root `appuser`): `pip check` clean, `collectstatic` + `migrate` + `train_models.py` clean, `/app/.env` absent, auth + recommendations + deterministic Gemini fallback verified in-container, and HTTP `200` served via `gunicorn 25.3.0`.

@@ -117,6 +117,11 @@ X_FRAME_OPTIONS = "DENY"
 SECURE_SSL_REDIRECT = os.getenv("DJANGO_SECURE_SSL_REDIRECT", "False").lower() in ("true", "1", "yes")
 SESSION_COOKIE_SECURE = os.getenv("DJANGO_SECURE_COOKIES", "False").lower() in ("true", "1", "yes")
 CSRF_COOKIE_SECURE = os.getenv("DJANGO_SECURE_COOKIES", "False").lower() in ("true", "1", "yes")
+SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_SECURE_HSTS_SECONDS", "0"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", "False").lower() in ("true", "1", "yes")
+SECURE_HSTS_PRELOAD = os.getenv("DJANGO_SECURE_HSTS_PRELOAD", "False").lower() in ("true", "1", "yes")
+if os.getenv("DJANGO_TRUST_X_FORWARDED_PROTO", "False").lower() in ("true", "1", "yes"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Internationalization
 LANGUAGE_CODE = "en-us"
@@ -126,6 +131,7 @@ USE_TZ = True
 
 # Static and Media files
 STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 if (BASE_DIR / "static").is_dir():
     STATICFILES_DIRS = [BASE_DIR / "static"]
 

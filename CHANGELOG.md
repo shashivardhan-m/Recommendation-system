@@ -4,7 +4,16 @@ All notable changes verified in git history and the workspace are recorded below
 
 ---
 
-## [Unreleased] — Cold-Start Audit, Global Temporal Split, Pool Sensitivity & Adaptive Hybrid
+## [Unreleased] — Stratified Gemini `v2` Methodology, Verified Pricing & Quota Scheduling
+
+### Added & Updated
+- Implemented history-length stratified user sampling (`sample_stratified_users` in [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py), `--user-sampling stratified_random` in [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py)) recording strata diagnostics and selected user IDs in `sampling_procedure.json` and `config.json`.
+- Added `QuotaAwareScheduler` (sliding-window RPM/TPM pacing + `retryDelay` extraction), adaptive `C=100` `max_output_tokens` scaling, SDK `actual_model` (`model_version`) tracking, verified per-model token pricing (`GEMINI_MODEL_PRICING` in [`config.py`](RecommendationSystems/recommendation/config.py)), and separate `paid_tier_equivalent_cost_usd` vs. `actual_billed_cost_usd` telemetry.
+- Generated [`results/gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) (`N = 100` stratified cohort, frozen `C = 100, λ = 0.50`, `Candidate Recall@100 = 0.2011`); `M4` and `M5` baselines completed (`M6` awaits `GOOGLE_API_KEY`), with `78/78` `pytest --cov` tests passing (`79%` coverage), `ruff check .` clean (repaired `experiments/benchmark_hybrid.py`), `pip-audit -r requirements-lock.txt` clean (`Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), and non-root Gunicorn Docker container E2E verified (`2026-12-07`).
+
+---
+
+## Cold-Start Audit, Global Temporal Split, Pool Sensitivity & Adaptive Hybrid
 
 ### Added & Evaluated
 - Added **Global Wall-Clock Temporal Split** (`ML100KLoader.split_global_temporal()` in [`data_loader.py`](RecommendationSystems/recommendation/data_loader.py) and `--split-protocol global_temporal` in [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py)) enforcing strict `max(train.ts) < min(val.ts) < min(test.ts)` bounds, executed in [`results/global_temporal/`](RecommendationSystems/experiments/results/global_temporal/).

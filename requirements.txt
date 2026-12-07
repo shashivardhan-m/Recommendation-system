@@ -1,6 +1,7 @@
-# Core web framework & environment (Python >=3.10, <3.14)
-Django>=5.2,<6.1
-python-dotenv>=1.0.0,<2.0.0
+# Core web framework, WSGI server & environment (Python >=3.10, <3.14)
+Django>=6.0.8,<6.1
+gunicorn>=23.0.0,<26.0.0
+python-dotenv>=1.2.2,<2.0.0
 pydantic>=2.6.0,<3.0.0
 
 # Core recommendation & ML stack

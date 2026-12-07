@@ -6,7 +6,7 @@ This document describes the architecture, security model, prompt design, validat
 
 ## 1. Setup & Credential Hygiene
 
-- **SDK:** Official Google GenAI Python SDK (`google-genai>=1.0.0,<4.0.0`, verified on `google-genai==3.6.1`).
+- **SDK:** Official Google GenAI Python SDK (`google-genai>=1.0.0,<4.0.0`, locked at `google-genai==3.7.0` in [`requirements-lock.txt`](requirements-lock.txt)).
 - **Environment Configuration:** Copy [`.env.example`](.env.example) to `.env` (excluded via [`.gitignore`](.gitignore) and [`RecommendationSystems/.gitignore`](RecommendationSystems/.gitignore)) and set:
   ```env
   GEMINI_ENABLED=True
@@ -36,9 +36,13 @@ This document describes the architecture, security model, prompt design, validat
    - Requests structured JSON (`response_mime_type="application/json"`, `response_schema=GeminiRerankOutput`).
    - Retries rate-limit (`429`), timeout (`408`/`504`/`TimeoutError`), and transient `5xx` errors up to `GEMINI_MAX_RETRIES` with exponential backoff (`GEMINI_RETRY_BACKOFF_SECONDS * 2^attempt`). Fails fast on `400`/`401`/`403` auth errors.
 4. **Config-Aware Caching (`make_cache_key`):**
-   Hashes `(PROMPT_VERSION, system_hash, model, temperature, max_output_tokens, sanitized_preferences, normalized_candidates)` with SHA-256 (excluding credentials) into in-memory and disk (`GEMINI_CACHE_DIR`) caches. Only validated successful responses are cached.
-5. **Telemetry (`GeminiTelemetryTracker`):**
-   Tracks `model`, `source` (`"gemini_live"`, `"gemini_cache"`, `"mock"`, `"fallback"`), `is_fallback`, `is_mock`, `cache_hit`, `attempts`, `execution_time`, `failures_by_type`, token counts (`prompt_tokens`, `completion_tokens`, `thoughts_tokens`, `total_tokens`), and configurable USD cost estimates (`GEMINI_INPUT_COST_PER_1M`, `GEMINI_OUTPUT_COST_PER_1M`).
+   Hashes `(PROMPT_VERSION, system_hash, model, temperature, effective_max_output_tokens, sanitized_preferences, normalized_candidates)` with SHA-256 (excluding credentials) into in-memory and disk (`GEMINI_CACHE_DIR`) caches. Only validated successful responses are cached. When `len(candidates) > 25` at default `max_output_tokens = 512`, `_resolve_effective_max_output_tokens` scales output tokens (`min(4096, 18 * C + 256) = 2056` for `C = 100`) to avoid mid-JSON truncation.
+5. **Quota-Aware Scheduling & Verified Cost Telemetry (`QuotaAwareScheduler`, `GeminiTelemetryTracker`):**
+   - `QuotaAwareScheduler` tracks a sliding 60-second window over `(timestamp, tokens)` to pace `RPM` (`--gemini-rpm`) and `TPM` (`--gemini-tpm`) limits before issuing requests, and retry logic parses server retry-delay hints on `429` responses.
+   - `GeminiTelemetryTracker` records `requested_model` and SDK `actual_model` (`model_version`), `source` (`"gemini_live"`, `"gemini_cache"`, `"mock"`, `"fallback"`), `scheduled_wait_seconds`, token counts, failures, and **model-specific verified pricing** from [`config.py`](RecommendationSystems/recommendation/config.py) (`GEMINI_MODEL_PRICING`, sourced from [`ai.google.dev/gemini-api/docs/pricing`](https://ai.google.dev/gemini-api/docs/pricing), verified `2026-12-07`):
+     - `gemini-3.5-flash-lite`: **`$0.30` / 1M input**, **`$2.50` / 1M output** (incl. thinking); Paid Tier equivalent estimate vs. Free Tier `actual_billed_cost_usd = $0.00` (or `null` unverified against Cloud Billing on Paid Tier).
+     - `gemini-3.1-flash-lite`: `$0.25` / `$1.50` per 1M tokens.
+     - `gemini-2.5-flash-lite`: `$0.10` / `$0.40` per 1M tokens.
 
 ---
 
@@ -70,7 +74,7 @@ Any validation failure deterministically returns the original hybrid order with 
 ### 5.1 Mocked API, Validation, Caching & Security Tests
 
 - **Command:** `pytest -v` (or `cd RecommendationSystems && python3 -m unittest discover -s tests -v`)
-- **Result:** **`74 passed` in `pytest`** (covering all 11 mocked Gemini tests in [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py), `AQ.`/`AIza` redaction & telemetry checks, global split / cold-start hidden-interaction isolation checks, plus the web-tier live/fallback UI tests in [`users/tests.py`](RecommendationSystems/users/tests.py): valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, secret hygiene, and distinct UI fallback/badge rendering). See also [`SECURITY.md`](SECURITY.md).
+- **Result:** **`78 passed` in `pytest`** (covering all 13 Gemini unit tests in [`test_gemini_reranker.py`](RecommendationSystems/tests/test_gemini_reranker.py) including model-specific pricing/billed-vs-estimated separation and `QuotaAwareScheduler` RPM/TPM pacing, `AQ.`/`AIza` redaction & telemetry checks, global split / stratified sampling / cold-start hidden-interaction isolation checks, plus the web-tier live/fallback UI tests in [`users/tests.py`](RecommendationSystems/users/tests.py): valid mocked responses, malformed JSON, duplicate IDs, invalid IDs, missing IDs, empty responses, timeouts + retries, `429` rate-limit retry recovery & fallback, missing credentials, config-aware caching, prompt injection sanitization, held-out test leakage blocking, secret hygiene, and distinct UI fallback/badge rendering). See also [`SECURITY.md`](SECURITY.md).
 
 ### 5.2 Real-LLM Live Evaluation Results (`gemini-3.5-flash-lite`)
 
@@ -78,9 +82,12 @@ Two budget-capped live API evaluations were executed against `models/gemini-3.5-
 
 1. **5-User Smoke Run ([`results/gemini_smoke_5/`](RecommendationSystems/experiments/results/gemini_smoke_5/)):**
    - Command: `cd RecommendationSystems && python3 experiments/run_benchmark.py --seed 42 --num-users 5 --methods M4,M5,M6 --gemini-budget 5 --gemini-model gemini-3.5-flash-lite --max-api-cost 0.15 --skip-cold-start --output-dir experiments/results/gemini_smoke_5`
-   - Outcome: **`5 / 5` (`100%`) live successes**, `0` fallbacks, `0` cache hits, `0` schema/ID violations (`15,392` tokens, `$0.002714`, mean API latency `1.7281 s`). All 5 responses returned exact 20-item candidate permutations.
-2. **100-User Controlled Run ([`results/gemini_100/`](RecommendationSystems/experiments/results/gemini_100/)):**
+   - Outcome: **`5 / 5` (`100%`) live successes**, `0` fallbacks, `0` cache hits, `0` schema/ID violations (`15,392` tokens, `$0.002714` legacy pre-correction estimate / **`$0.006600` verified Paid Tier equivalent** at `$0.30/$2.50` / `$0.00` Free Tier billed, mean API latency `1.7281 s`). All 5 responses returned exact 20-item candidate permutations.
+2. **100-User Controlled Legacy Run ([`results/gemini_100/`](RecommendationSystems/experiments/results/gemini_100/), `first_sorted`, `C = 20`):**
    - Command: `cd RecommendationSystems && python3 experiments/run_benchmark.py --seed 42 --num-users 100 --methods M4,M5,M6 --gemini-budget 100 --gemini-model gemini-3.5-flash-lite --max-api-cost 0.50 --skip-cold-start --output-dir experiments/results/gemini_100`
-   - Telemetry: `status="completed"`, **`86 / 100` (`86.0%`) live successes**, **`14 / 100` (`14.0%`) fallbacks** (`failures_by_type: {"rate_limit": 14}` from `429 RESOURCE_EXHAUSTED`, across `144` total retry/call attempts), `273,546` total tokens (`257,745` prompt, `15,801` completion, `0` thinking), **`$0.048142` total cost**, mean API latency **`2.7414 s`**.
+   - Telemetry (preserved): `status="completed"`, **`86 / 100` (`86.0%`) live successes**, **`14 / 100` (`14.0%`) fallbacks** (`failures_by_type: {"rate_limit": 14}` from `429 RESOURCE_EXHAUSTED`, across `144` total retry/call attempts), `273,546` total tokens (`257,745` prompt, `15,801` completion, `0` thinking), legacy pre-correction estimate **`$0.048142`** (computed at `$0.15/$0.60`), **verified Paid Tier equivalent `$0.116826`** (at `$0.30/$2.50` per 1M tokens) / **`$0.00` actual Free Tier billed cost**, mean API latency **`2.7414 s`**.
    - Empirical Impact (see [`EXPERIMENT_RESULTS.md`](EXPERIMENT_RESULTS.md)): `M6` did **not** improve ranking accuracy over `M4` or `M5` (`NDCG@10` E2E: `0.0739` vs. `0.0775` / `0.0801`; live-only `N=86`: `0.0773` vs. `0.0815` / `0.0840`, all Holm $p > 0.17$), while modestly increasing `ILD@10` over `M4` (`+0.0598` E2E, `p_t_holm = 7.46e-11`) without matching `M5: Hybrid+MMR` (`0.5378`, `2.93 ms`, `$0`).
+3. **100-User Stratified Validation-Pool Run ([`results/gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/), `stratified_random`, `C = 100`, `λ = 0.50`):**
+   - Command: `cd RecommendationSystems && python3 experiments/run_benchmark.py --seed 42 --num-users 100 --user-sampling stratified_random --sampling-strata 4 --methods M4,M5,M6 --candidate-pool-sizes 20,50,100,200 --select-pool-on-validation --skip-cold-start --gemini-budget 100 --max-api-cost 0.50 --gemini-model gemini-3.5-flash-lite --gemini-rpm 12 --gemini-tpm 200000 --gemini-max-retries 3 --gemini-billing-tier free_tier --output-dir experiments/results/gemini_randomized_v2`
+   - Outcome: Validation sensitivity froze `C = 100, mmr_lambda = 0.50` (`Candidate Recall@100 = 0.2011`); `M4` and `M5` baselines completed over all `100` stratified users (`M4 NDCG@10 = 0.0524`, `M5 = 0.0452`, `M5 ILD@10 = 0.6262`); live `M6` is currently **`pending`** (`reason: "GOOGLE_API_KEY / GEMINI_API_KEY not configured"` in the current environment; projected Paid Tier equivalent for `100` users at `C=100` is `$0.3181` at 4 chars/tok or `~$0.39–$0.48` calibrated).
 - **Note:** Mocked and fallback outputs are explicitly labeled (`source="mock"`, `source="fallback"`) and are strictly segregated from `live_successes` in all reports.

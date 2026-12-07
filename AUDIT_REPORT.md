@@ -493,6 +493,6 @@ All 41 technical issues identified in Sections 1–3 above have since been remed
 ### Current Verification Summary
 - **`python3 -m compileall -q RecommendationSystems`:** Exited `0`
 - **`python3 manage.py check` / `makemigrations --check --dry-run`:** `System check identified no issues (0 silenced).` / `No changes detected`
-- **`pytest -v`:** **`69 passed, 1 warning`** (unit, integration, metric/statistics, leakage, mocked Gemini, MLOps reproducibility, Django security, and E2E tests)
-- **Measured statement coverage (`trace`):** **`2520/3208` (`78.6%`)**
-- **Live Gemini LLM benchmark (`M6`):** Remains explicitly **pending** until an active `GOOGLE_API_KEY` is provided in a networked environment.
+- **`pytest -v` (initial baseline):** **`69 passed, 1 warning`** (superseded on `2026-12-07` by **`78 passed, 1 warning`**, **`79%` `pytest-cov` coverage**, `ruff check .` = `0` errors, `pip-audit -r requirements-lock.txt` = `0` CVEs; see [`FINAL_VERIFICATION_REPORT.md`](FINAL_VERIFICATION_REPORT.md))
+- **Initial `trace` statement coverage:** **`2520/3208` (`78.6%`)** (updated `2026-12-07` `pytest --cov`: **`2,853 / 3,597` = `79%`**)
+- **Live Gemini LLM benchmark (`M6`):** Legacy `C=20` `first_sorted` run completed in [`gemini_100/`](RecommendationSystems/experiments/results/gemini_100/); stratified `C=100` [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) `M6` remains **pending** until an active `GOOGLE_API_KEY` is configured.

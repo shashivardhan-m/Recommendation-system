@@ -410,6 +410,83 @@ class TestGeminiReranker(unittest.TestCase):
         finally:
             os.environ.pop("GOOGLE_API_KEY", None)
 
+    def test_model_specific_pricing_and_billed_vs_estimated_cost(self):
+        fake_resp = SimpleNamespace(
+            text=json.dumps({"reranked_item_ids": [181, 1, 50], "rationale": "Verified order"}),
+            model_version="gemini-3.5-flash-lite-001",
+            usage_metadata=_FakeUsage(prompt=100_000, candidates=10_000, thoughts=0, total=110_000),
+        )
+        client_free = _FakeClient([fake_resp])
+        tracker_free = gemini_reranker.GeminiTelemetryTracker(billing_tier="free_tier")
+        res_free = gemini_reranker.rerank_candidates(
+            candidates=self.candidates,
+            client=client_free,
+            model="gemini-3.5-flash-lite",
+            billing_tier="free_tier",
+            use_cache=False,
+            telemetry=tracker_free,
+        )
+        self.assertEqual(res_free.requested_model, "gemini-3.5-flash-lite")
+        self.assertEqual(res_free.actual_model, "gemini-3.5-flash-lite-001")
+        self.assertAlmostEqual(res_free.input_cost_per_1m_usd, 0.30)
+        self.assertAlmostEqual(res_free.output_cost_per_1m_usd, 2.50)
+        # 0.1M * 0.30 + 0.01M * 2.50 = 0.03 + 0.025 = 0.055
+        self.assertAlmostEqual(res_free.estimated_cost_usd, 0.055, places=6)
+        self.assertEqual(res_free.actual_billed_cost_usd, 0.0)
+        summ_free = tracker_free.summary()
+        self.assertEqual(summ_free["actual_billed_cost_usd"], 0.0)
+        self.assertAlmostEqual(summ_free["paid_tier_equivalent_cost_usd"], 0.055, places=6)
+        self.assertIn("gemini-3.5-flash-lite-001", summ_free["actual_models_used"])
+
+        client_paid = _FakeClient([fake_resp])
+        tracker_paid = gemini_reranker.GeminiTelemetryTracker(billing_tier="paid_standard")
+        res_paid = gemini_reranker.rerank_candidates(
+            candidates=self.candidates,
+            client=client_paid,
+            model="gemini-3.5-flash-lite",
+            billing_tier="paid_standard",
+            use_cache=False,
+            telemetry=tracker_paid,
+        )
+        self.assertIsNone(res_paid.actual_billed_cost_usd)
+        self.assertIsNone(tracker_paid.summary()["actual_billed_cost_usd"])
+        self.assertAlmostEqual(res_paid.estimated_cost_usd, 0.055, places=6)
+
+    def test_quota_aware_scheduler_and_adaptive_output_tokens(self):
+        now = [0.0]
+        sleeps = []
+
+        def fake_clock():
+            return now[0]
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        sched = gemini_reranker.QuotaAwareScheduler(
+            rpm_limit=2,
+            tpm_limit=1000,
+            min_interval_seconds=5.0,
+            window_seconds=60.0,
+            clock_fn=fake_clock,
+            sleep_fn=fake_sleep,
+        )
+        w1 = sched.acquire(estimated_tokens=600)
+        w2 = sched.acquire(estimated_tokens=300)
+        # Third call violates both RPM (2) and TPM window, must sleep until window rolls
+        w3 = sched.acquire(estimated_tokens=300)
+        self.assertEqual(w1, 0.0)
+        self.assertAlmostEqual(w2, 5.0, places=3)
+        self.assertGreaterEqual(w3, 50.0)
+        self.assertGreaterEqual(len(sleeps), 2)
+
+        # Retry delay hint parser & adaptive output token scaling for C=100
+        err = _FakeAPIError(429, "Quota exceeded. Please retry in 27.5s.")
+        self.assertAlmostEqual(gemini_reranker._extract_retry_delay_seconds(err), 27.5)
+        self.assertGreaterEqual(
+            gemini_reranker._resolve_effective_max_output_tokens(512, 100), 2056
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

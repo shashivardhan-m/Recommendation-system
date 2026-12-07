@@ -11,6 +11,7 @@ Enforces strict train/validation/test isolation:
 """
 
 from collections import defaultdict
+import random
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 import pandas as pd
@@ -864,3 +865,149 @@ def evaluate_controlled_cold_start(
         "cis_by_level": cis_by_level,
         "paired_comparisons": paired_comparisons_rows,
     }
+
+
+def _history_summary_stats(lengths: Sequence[int]) -> Dict[str, float]:
+    """Compute descriptive statistics for observed training history lengths."""
+    if not lengths:
+        return {"count": 0, "min": 0.0, "q25": 0.0, "median": 0.0, "q75": 0.0, "max": 0.0, "mean": 0.0}
+    arr = np.asarray(lengths, dtype=np.float64)
+    return {
+        "count": int(arr.size),
+        "min": float(np.min(arr)),
+        "q25": float(np.percentile(arr, 25)),
+        "median": float(np.median(arr)),
+        "q75": float(np.percentile(arr, 75)),
+        "max": float(np.max(arr)),
+        "mean": round(float(np.mean(arr)), 4),
+    }
+
+
+def sample_stratified_users(
+    eligible_users: Sequence[int],
+    train_hist_counts: Dict[int, int],
+    n_users: Optional[int],
+    *,
+    seed: int = 42,
+    n_strata: int = 4,
+    method: str = "stratified_random",
+) -> Tuple[List[int], Dict[str, Any]]:
+    """Select an evaluation subset reproducibly with optional history-length stratification.
+
+    Uses only observed training interaction counts (zero validation/test leakage).
+    """
+    population = sorted(int(u) for u in eligible_users)
+    pop_size = len(population)
+    pop_lengths = [int(train_hist_counts.get(u, 0)) for u in population]
+
+    if n_users is None or int(n_users) >= pop_size:
+        selected = list(population)
+        info = {
+            "sampling_method": "full_population" if n_users is None else method,
+            "seed": int(seed),
+            "stratification_variable": "observed_train_history_length",
+            "n_strata": 1,
+            "population_size": pop_size,
+            "sample_size": len(selected),
+            "population_history_stats": _history_summary_stats(pop_lengths),
+            "sample_history_stats": _history_summary_stats(pop_lengths),
+            "strata": [],
+            "selected_user_ids": selected,
+        }
+        return selected, info
+
+    target_n = max(1, int(n_users))
+    rng = random.Random(int(seed))
+
+    if method == "first_sorted":
+        selected = population[:target_n]
+        sel_lengths = [int(train_hist_counts.get(u, 0)) for u in selected]
+        info = {
+            "sampling_method": "first_sorted",
+            "seed": int(seed),
+            "stratification_variable": None,
+            "n_strata": 1,
+            "population_size": pop_size,
+            "sample_size": len(selected),
+            "population_history_stats": _history_summary_stats(pop_lengths),
+            "sample_history_stats": _history_summary_stats(sel_lengths),
+            "strata": [],
+            "selected_user_ids": selected,
+        }
+        return selected, info
+
+    if method == "random":
+        selected = sorted(rng.sample(population, target_n))
+        sel_lengths = [int(train_hist_counts.get(u, 0)) for u in selected]
+        info = {
+            "sampling_method": "random",
+            "seed": int(seed),
+            "stratification_variable": None,
+            "n_strata": 1,
+            "population_size": pop_size,
+            "sample_size": len(selected),
+            "population_history_stats": _history_summary_stats(pop_lengths),
+            "sample_history_stats": _history_summary_stats(sel_lengths),
+            "strata": [],
+            "selected_user_ids": selected,
+        }
+        return selected, info
+
+    if method != "stratified_random":
+        raise ValueError(f"Unsupported user sampling method: {method!r}")
+
+    effective_strata = max(1, min(int(n_strata), target_n, pop_size))
+    ordered_by_len = sorted(population, key=lambda uid: (int(train_hist_counts.get(uid, 0)), uid))
+    bins = [list(chunk) for chunk in np.array_split(ordered_by_len, effective_strata) if len(chunk) > 0]
+
+    # Proportional Hamilton apportionment across quantile strata
+    raw_quotas = [target_n * len(b) / pop_size for b in bins]
+    quotas = [min(len(b), int(q)) for b, q in zip(bins, raw_quotas)]
+    remainder = target_n - sum(quotas)
+    if remainder > 0:
+        order = sorted(
+            range(len(bins)),
+            key=lambda idx: (-(raw_quotas[idx] - quotas[idx]), idx),
+        )
+        for idx in order:
+            if remainder <= 0:
+                break
+            if quotas[idx] < len(bins[idx]):
+                quotas[idx] += 1
+                remainder -= 1
+
+    selected_all: List[int] = []
+    strata_summary: List[Dict[str, Any]] = []
+    for s_idx, (stratum_users_raw, q_n) in enumerate(zip(bins, quotas), start=1):
+        stratum_users = [int(u) for u in stratum_users_raw]
+        stratum_lens = [int(train_hist_counts.get(u, 0)) for u in stratum_users]
+        sampled = sorted(rng.sample(stratum_users, q_n))
+        selected_all.extend(sampled)
+        strata_summary.append(
+            {
+                "stratum": s_idx,
+                "train_history_min": int(min(stratum_lens)),
+                "train_history_max": int(max(stratum_lens)),
+                "population_count": len(stratum_users),
+                "sample_count": len(sampled),
+                "sample_history_mean": round(
+                    float(np.mean([int(train_hist_counts.get(u, 0)) for u in sampled])), 2
+                ) if sampled else 0.0,
+            }
+        )
+
+    selected_sorted = sorted(selected_all)
+    sel_lengths = [int(train_hist_counts.get(u, 0)) for u in selected_sorted]
+    info = {
+        "sampling_method": "stratified_random",
+        "seed": int(seed),
+        "stratification_variable": "observed_train_history_length",
+        "n_strata": len(bins),
+        "population_size": pop_size,
+        "sample_size": len(selected_sorted),
+        "population_history_stats": _history_summary_stats(pop_lengths),
+        "sample_history_stats": _history_summary_stats(sel_lengths),
+        "strata": strata_summary,
+        "selected_user_ids": selected_sorted,
+    }
+    return selected_sorted, info

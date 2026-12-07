@@ -93,16 +93,129 @@ COLD_START_LEVELS: Tuple[int, ...] = (0, 1, 3, 5)
 MMR_LAMBDA = float(os.getenv('MMR_LAMBDA', '0.5'))
 
 # Gemini configuration
-GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 GEMINI_ENABLED = os.getenv('GEMINI_ENABLED', 'False').lower() in ('true', '1', 'yes')
 GEMINI_API_KEY = os.getenv('GOOGLE_API_KEY') or os.getenv('GEMINI_API_KEY')
-GEMINI_TIMEOUT_SECONDS = float(os.getenv('GEMINI_TIMEOUT_SECONDS', '15.0'))
-GEMINI_MAX_RETRIES = int(os.getenv('GEMINI_MAX_RETRIES', '2'))
-GEMINI_RETRY_BACKOFF_SECONDS = float(os.getenv('GEMINI_RETRY_BACKOFF_SECONDS', '1.0'))
+GEMINI_TIMEOUT_SECONDS = float(os.getenv('GEMINI_TIMEOUT_SECONDS', '20.0'))
+GEMINI_MAX_RETRIES = int(os.getenv('GEMINI_MAX_RETRIES', '3'))
+GEMINI_RETRY_BACKOFF_SECONDS = float(os.getenv('GEMINI_RETRY_BACKOFF_SECONDS', '2.0'))
 GEMINI_TEMPERATURE = float(os.getenv('GEMINI_TEMPERATURE', '0.2'))
 GEMINI_MAX_OUTPUT_TOKENS = int(os.getenv('GEMINI_MAX_OUTPUT_TOKENS', '512'))
-GEMINI_INPUT_COST_PER_1M = float(os.getenv('GEMINI_INPUT_COST_PER_1M', '0.15'))
-GEMINI_OUTPUT_COST_PER_1M = float(os.getenv('GEMINI_OUTPUT_COST_PER_1M', '0.60'))
+GEMINI_BILLING_TIER = os.getenv('GEMINI_BILLING_TIER', 'free_tier').strip().lower()
+GEMINI_RPM_LIMIT = int(os.getenv('GEMINI_RPM_LIMIT', '12'))
+GEMINI_TPM_LIMIT = int(os.getenv('GEMINI_TPM_LIMIT', '200000'))
+
+GEMINI_PRICING_SOURCE_URL = 'https://ai.google.dev/gemini-api/docs/pricing'
+GEMINI_PRICING_VERIFIED_DATE = '2026-12-07'
+
+# Verified Google AI Studio Gemini Developer API standard paid-tier rates (USD per 1M tokens)
+GEMINI_MODEL_PRICING: Dict[str, Dict[str, Any]] = {
+    'gemini-3.5-flash-lite': {
+        'input_per_1m': 0.30,
+        'output_per_1m': 2.50,
+        'cached_input_per_1m': 0.03,
+        'free_tier_available': True,
+        'source': GEMINI_PRICING_SOURCE_URL,
+        'verified_date': GEMINI_PRICING_VERIFIED_DATE,
+    },
+    'gemini-3.1-flash-lite': {
+        'input_per_1m': 0.25,
+        'output_per_1m': 1.50,
+        'cached_input_per_1m': 0.025,
+        'free_tier_available': True,
+        'source': GEMINI_PRICING_SOURCE_URL,
+        'verified_date': GEMINI_PRICING_VERIFIED_DATE,
+    },
+    'gemini-2.5-flash-lite': {
+        'input_per_1m': 0.10,
+        'output_per_1m': 0.40,
+        'cached_input_per_1m': 0.01,
+        'free_tier_available': True,
+        'source': GEMINI_PRICING_SOURCE_URL,
+        'verified_date': GEMINI_PRICING_VERIFIED_DATE,
+    },
+    'gemini-2.5-flash': {
+        'input_per_1m': 0.30,
+        'output_per_1m': 2.50,
+        'cached_input_per_1m': 0.03,
+        'free_tier_available': True,
+        'source': GEMINI_PRICING_SOURCE_URL,
+        'verified_date': GEMINI_PRICING_VERIFIED_DATE,
+    },
+}
+
+_DEFAULT_PRICING = GEMINI_MODEL_PRICING.get(
+    GEMINI_MODEL.replace('models/', '').strip(),
+    GEMINI_MODEL_PRICING['gemini-3.5-flash-lite'],
+)
+GEMINI_INPUT_COST_PER_1M = float(
+    os.getenv('GEMINI_INPUT_COST_PER_1M', str(_DEFAULT_PRICING['input_per_1m']))
+)
+GEMINI_OUTPUT_COST_PER_1M = float(
+    os.getenv('GEMINI_OUTPUT_COST_PER_1M', str(_DEFAULT_PRICING['output_per_1m']))
+)
+
+
+def normalize_gemini_model_id(model_name: Optional[str]) -> str:
+    """Normalize a Gemini model name by stripping an optional 'models/' prefix."""
+    cleaned = (model_name or GEMINI_MODEL or '').strip()
+    if cleaned.startswith('models/'):
+        cleaned = cleaned[len('models/'):]
+    return cleaned
+
+
+def get_model_pricing(
+    model_name: Optional[str] = None,
+    billing_tier: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return verified model-specific token pricing and cost-basis metadata.
+
+    Explicit ``GEMINI_INPUT_COST_PER_1M`` / ``GEMINI_OUTPUT_COST_PER_1M``
+    environment overrides take precedence when configured; otherwise verified
+    per-model rates from ``GEMINI_MODEL_PRICING`` are returned.
+    """
+    norm_model = normalize_gemini_model_id(model_name)
+    tier = (billing_tier or os.getenv('GEMINI_BILLING_TIER', GEMINI_BILLING_TIER)).strip().lower()
+    env_override = ('GEMINI_INPUT_COST_PER_1M' in os.environ) or ('GEMINI_OUTPUT_COST_PER_1M' in os.environ)
+
+    matched_key = None
+    if norm_model in GEMINI_MODEL_PRICING:
+        matched_key = norm_model
+    else:
+        for known in sorted(GEMINI_MODEL_PRICING.keys(), key=len, reverse=True):
+            if norm_model.startswith(known):
+                matched_key = known
+                break
+
+    if env_override:
+        in_rate = float(os.getenv('GEMINI_INPUT_COST_PER_1M', str(GEMINI_INPUT_COST_PER_1M)))
+        out_rate = float(os.getenv('GEMINI_OUTPUT_COST_PER_1M', str(GEMINI_OUTPUT_COST_PER_1M)))
+        cached_rate = round(in_rate * 0.1, 6)
+        source = 'env_override'
+    elif matched_key is not None:
+        spec = GEMINI_MODEL_PRICING[matched_key]
+        in_rate = float(spec['input_per_1m'])
+        out_rate = float(spec['output_per_1m'])
+        cached_rate = float(spec['cached_input_per_1m'])
+        source = str(spec['source'])
+    else:
+        in_rate = float(GEMINI_INPUT_COST_PER_1M)
+        out_rate = float(GEMINI_OUTPUT_COST_PER_1M)
+        cached_rate = round(in_rate * 0.1, 6)
+        source = 'fallback_default'
+
+    return {
+        'requested_model': model_name or GEMINI_MODEL,
+        'normalized_model': norm_model,
+        'matched_pricing_model': matched_key or 'fallback_default',
+        'billing_tier': tier,
+        'input_per_1m_usd': in_rate,
+        'output_per_1m_usd': out_rate,
+        'cached_input_per_1m_usd': cached_rate,
+        'pricing_source': source,
+        'pricing_verified_date': GEMINI_PRICING_VERIFIED_DATE,
+    }
+
 
 # Recommendation parameters
 TOP_N = int(os.getenv('RECOMMENDATIONS_TOP_N', '10'))

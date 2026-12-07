@@ -15,6 +15,7 @@ Key safeguards:
 - Explicitly distinguishes live Gemini responses, cache hits, mocked calls, and fallbacks.
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -22,11 +23,12 @@ import logging
 import os
 import re
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from pydantic import BaseModel, Field
 
 from .config import (
+    GEMINI_BILLING_TIER,
     GEMINI_CACHE_DIR,
     GEMINI_INPUT_COST_PER_1M,
     GEMINI_MAX_OUTPUT_TOKENS,
@@ -34,8 +36,12 @@ from .config import (
     GEMINI_MODEL,
     GEMINI_OUTPUT_COST_PER_1M,
     GEMINI_RETRY_BACKOFF_SECONDS,
+    GEMINI_RPM_LIMIT,
     GEMINI_TEMPERATURE,
     GEMINI_TIMEOUT_SECONDS,
+    GEMINI_TPM_LIMIT,
+    get_model_pricing,
+    normalize_gemini_model_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,12 +120,20 @@ class GeminiResponse(BaseModel):
     is_mock: bool = Field(default=False)
     cache_hit: bool = Field(default=False)
     model: str = Field(default=GEMINI_MODEL)
+    requested_model: Optional[str] = None
+    actual_model: Optional[str] = None
+    billing_tier: str = Field(default=GEMINI_BILLING_TIER)
+    cost_basis: str = Field(default="paid_tier_equivalent_estimate")
+    input_cost_per_1m_usd: float = 0.0
+    output_cost_per_1m_usd: float = 0.0
+    actual_billed_cost_usd: Optional[float] = None
     original_ranking: List[int]
     reranked_ranking: List[int]
     aligned_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     explanation: Optional[str] = None
     error_type: Optional[str] = None
     execution_time: float = 0.0
+    scheduled_wait_seconds: float = 0.0
     attempts: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -129,10 +143,93 @@ class GeminiResponse(BaseModel):
     cache_key: Optional[str] = None
 
 
+class QuotaAwareScheduler:
+    """Sliding-window RPM and TPM pacer for quota-aware API request scheduling."""
+
+    def __init__(
+        self,
+        rpm_limit: int = GEMINI_RPM_LIMIT,
+        tpm_limit: int = GEMINI_TPM_LIMIT,
+        min_interval_seconds: Optional[float] = None,
+        window_seconds: float = 60.0,
+        clock_fn: Callable[[], float] = time.monotonic,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.rpm_limit = max(0, int(rpm_limit))
+        self.tpm_limit = max(0, int(tpm_limit))
+        if min_interval_seconds is not None:
+            self.min_interval_seconds = max(0.0, float(min_interval_seconds))
+        elif self.rpm_limit > 0:
+            self.min_interval_seconds = float(window_seconds) / float(self.rpm_limit)
+        else:
+            self.min_interval_seconds = 0.0
+        self.window_seconds = float(window_seconds)
+        self._clock = clock_fn
+        self._sleep = sleep_fn
+        self._history: Deque[Tuple[float, int]] = deque()
+        self._last_dispatch: Optional[float] = None
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        while self._history and self._history[0][0] <= cutoff:
+            self._history.popleft()
+
+    def acquire(self, estimated_tokens: int = 0) -> float:
+        """Sleep as needed to satisfy RPM, TPM, and spacing constraints; returns wait seconds."""
+        waited = 0.0
+        est_tok = max(0, int(estimated_tokens))
+        for _ in range(128):
+            now = float(self._clock())
+            self._prune(now)
+            wait_needed = 0.0
+
+            if self._last_dispatch is not None and self.min_interval_seconds > 0.0:
+                since_last = now - self._last_dispatch
+                if since_last < self.min_interval_seconds:
+                    wait_needed = max(wait_needed, self.min_interval_seconds - since_last)
+
+            if self.rpm_limit > 0 and len(self._history) >= self.rpm_limit:
+                oldest_ts = self._history[0][0]
+                wait_needed = max(wait_needed, (oldest_ts + self.window_seconds) - now + 0.05)
+
+            if self.tpm_limit > 0 and self._history and est_tok > 0:
+                used_tokens = sum(tok for _, tok in self._history)
+                idx = 0
+                running_tokens = used_tokens
+                while running_tokens + est_tok > self.tpm_limit and idx < len(self._history):
+                    oldest_ts, tok = self._history[idx]
+                    wait_needed = max(wait_needed, (oldest_ts + self.window_seconds) - now + 0.05)
+                    running_tokens -= tok
+                    idx += 1
+
+            if wait_needed > 1e-4:
+                self._sleep(wait_needed)
+                waited += wait_needed
+                continue
+
+            now = float(self._clock())
+            self._prune(now)
+            self._history.append((now, est_tok))
+            self._last_dispatch = now
+            return waited
+
+        now = float(self._clock())
+        self._history.append((now, est_tok))
+        self._last_dispatch = now
+        return waited
+
+    def record_actual_tokens(self, actual_tokens: int) -> None:
+        """Update the latest dispatch slot with observed SDK total tokens."""
+        if self._history:
+            ts, _ = self._history[-1]
+            self._history[-1] = (ts, max(0, int(actual_tokens)))
+
+
 @dataclass
 class GeminiTelemetryTracker:
-    """Tracks model usage, latencies, tokens, failures, and estimated costs."""
+    """Tracks model identifiers, latencies, tokens, failures, and cost basis."""
 
+    billing_tier: str = GEMINI_BILLING_TIER
     total_requests: int = 0
     live_successes: int = 0
     cache_hits: int = 0
@@ -140,19 +237,39 @@ class GeminiTelemetryTracker:
     fallbacks: int = 0
     total_attempts: int = 0
     total_latency_seconds: float = 0.0
+    total_scheduled_wait_seconds: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     thoughts_tokens: int = 0
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
+    actual_billed_cost_usd: Optional[float] = None
     models_used: Dict[str, int] = field(default_factory=dict)
+    requested_models_used: Dict[str, int] = field(default_factory=dict)
+    actual_models_used: Dict[str, int] = field(default_factory=dict)
+    pricing_applied: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     failures_by_type: Dict[str, int] = field(default_factory=dict)
 
     def record(self, resp: GeminiResponse) -> None:
         self.total_requests += 1
         self.total_attempts += resp.attempts
         self.total_latency_seconds += resp.execution_time
+        self.total_scheduled_wait_seconds += getattr(resp, "scheduled_wait_seconds", 0.0)
+        req_model = getattr(resp, "requested_model", None) or resp.model
+        act_model = getattr(resp, "actual_model", None) or resp.model
         self.models_used[resp.model] = self.models_used.get(resp.model, 0) + 1
+        self.requested_models_used[req_model] = self.requested_models_used.get(req_model, 0) + 1
+        self.actual_models_used[act_model] = self.actual_models_used.get(act_model, 0) + 1
+
+        if resp.billing_tier:
+            self.billing_tier = resp.billing_tier
+        if resp.input_cost_per_1m_usd > 0 or resp.output_cost_per_1m_usd > 0:
+            self.pricing_applied[act_model] = {
+                "input_per_1m_usd": resp.input_cost_per_1m_usd,
+                "output_per_1m_usd": resp.output_cost_per_1m_usd,
+                "billing_tier": resp.billing_tier,
+                "cost_basis": resp.cost_basis,
+            }
 
         if resp.source == "gemini_live":
             self.live_successes += 1
@@ -172,11 +289,16 @@ class GeminiTelemetryTracker:
             self.total_tokens += resp.total_tokens
             self.estimated_cost_usd += resp.estimated_cost_usd
 
+        if self.billing_tier == "free_tier":
+            self.actual_billed_cost_usd = 0.0
+
     def summary(self) -> Dict[str, Any]:
         mean_latency = (
             self.total_latency_seconds / self.total_requests if self.total_requests else 0.0
         )
+        billed = 0.0 if self.billing_tier == "free_tier" else self.actual_billed_cost_usd
         return {
+            "billing_tier": self.billing_tier,
             "total_requests": self.total_requests,
             "live_successes": self.live_successes,
             "cache_hits": self.cache_hits,
@@ -185,12 +307,24 @@ class GeminiTelemetryTracker:
             "total_attempts": self.total_attempts,
             "mean_latency_seconds": round(mean_latency, 6),
             "total_latency_seconds": round(self.total_latency_seconds, 6),
+            "total_scheduled_wait_seconds": round(self.total_scheduled_wait_seconds, 6),
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "thoughts_tokens": self.thoughts_tokens,
             "total_tokens": self.total_tokens,
             "estimated_cost_usd": round(self.estimated_cost_usd, 8),
+            "paid_tier_equivalent_cost_usd": round(self.estimated_cost_usd, 8),
+            "actual_billed_cost_usd": billed,
+            "cost_disclaimer": (
+                "estimated_cost_usd / paid_tier_equivalent_cost_usd apply verified published "
+                "Paid Tier token rates to SDK usage_metadata counts; actual_billed_cost_usd is "
+                "$0.00 under Google AI Studio Free Tier or null (unverified against Cloud Billing) "
+                "under Paid Tier."
+            ),
             "models_used": dict(self.models_used),
+            "requested_models_used": dict(self.requested_models_used),
+            "actual_models_used": dict(self.actual_models_used),
+            "pricing_applied": dict(self.pricing_applied),
             "failures_by_type": dict(self.failures_by_type),
         }
 
@@ -229,11 +363,45 @@ def _sanitize_text(value: Any, max_len: int = 120) -> str:
     return text[:max_len]
 
 
-def _estimate_cost_usd(prompt_tokens: int, completion_tokens: int) -> float:
-    """Compute configurable token cost estimate in USD."""
-    in_cost = (prompt_tokens / 1_000_000.0) * GEMINI_INPUT_COST_PER_1M
-    out_cost = (completion_tokens / 1_000_000.0) * GEMINI_OUTPUT_COST_PER_1M
+def _estimate_cost_usd(
+    prompt_tokens: int,
+    completion_tokens: int,
+    model: Optional[str] = None,
+    billing_tier: Optional[str] = None,
+) -> float:
+    """Compute verified model-specific paid-tier equivalent token cost estimate in USD."""
+    if model is not None:
+        pricing = get_model_pricing(model_name=model, billing_tier=billing_tier)
+        in_rate = float(pricing["input_per_1m_usd"])
+        out_rate = float(pricing["output_per_1m_usd"])
+    else:
+        in_rate = GEMINI_INPUT_COST_PER_1M
+        out_rate = GEMINI_OUTPUT_COST_PER_1M
+    in_cost = (prompt_tokens / 1_000_000.0) * in_rate
+    out_cost = (completion_tokens / 1_000_000.0) * out_rate
     return float(in_cost + out_cost)
+
+
+def _resolve_effective_max_output_tokens(requested_max: int, n_candidates: int) -> int:
+    """Ensure C=100+ permutation JSON outputs do not truncate at default 512 tokens."""
+    if n_candidates > 25 and int(requested_max) == int(GEMINI_MAX_OUTPUT_TOKENS):
+        return max(int(requested_max), min(4096, 18 * int(n_candidates) + 256))
+    return int(requested_max)
+
+
+_RETRY_DELAY_RE = re.compile(r"retry(?:delay| in)?\s*[:=]?\s*[\"']?(\d+(?:\.\d+)?)s", re.IGNORECASE)
+
+
+def _extract_retry_delay_seconds(exc: Exception) -> Optional[float]:
+    """Extract server-suggested retry delay in seconds from rate-limit errors if present."""
+    match = _RETRY_DELAY_RE.search(str(exc))
+    if not match:
+        return None
+    try:
+        delay = float(match.group(1))
+        return min(65.0, max(0.0, delay))
+    except ValueError:
+        return None
 
 
 def _normalize_candidates(
@@ -539,6 +707,11 @@ def _fallback_response(
     attempts: int,
     cache_key: str,
     is_mock: bool = False,
+    requested_model: Optional[str] = None,
+    billing_tier: str = GEMINI_BILLING_TIER,
+    input_cost_per_1m_usd: float = 0.0,
+    output_cost_per_1m_usd: float = 0.0,
+    scheduled_wait_seconds: float = 0.0,
 ) -> GeminiResponse:
     original_ids = [c.item_id for c in normalized_candidates]
     return GeminiResponse(
@@ -549,12 +722,20 @@ def _fallback_response(
         is_mock=is_mock,
         cache_hit=False,
         model=model,
+        requested_model=requested_model or model,
+        actual_model=model,
+        billing_tier=billing_tier,
+        cost_basis="fallback_zero_cost",
+        input_cost_per_1m_usd=input_cost_per_1m_usd,
+        output_cost_per_1m_usd=output_cost_per_1m_usd,
+        actual_billed_cost_usd=0.0 if billing_tier == "free_tier" else None,
         original_ranking=original_ids,
         reranked_ranking=list(original_ids),
         aligned_candidates=[c.model_dump() for c in normalized_candidates],
         explanation=explanation,
         error_type=error_type,
         execution_time=execution_time,
+        scheduled_wait_seconds=round(scheduled_wait_seconds, 6),
         attempts=attempts,
         cache_key=cache_key,
     )
@@ -644,10 +825,17 @@ def rerank_candidates(
     cache_dir: Optional[str] = GEMINI_CACHE_DIR,
     telemetry: Optional[GeminiTelemetryTracker] = DEFAULT_TELEMETRY,
     sleep_fn: Callable[[float], None] = time.sleep,
+    scheduler: Optional[QuotaAwareScheduler] = None,
+    billing_tier: Optional[str] = None,
 ) -> GeminiResponse:
     """Rerank candidate movies using Gemini with strict validation, caching, and fallback."""
     t_start = time.perf_counter()
-    resolved_model = (model or os.getenv("GEMINI_MODEL") or GEMINI_MODEL).strip()
+    requested_model = (model or os.getenv("GEMINI_MODEL") or GEMINI_MODEL).strip()
+    resolved_model = normalize_gemini_model_id(requested_model)
+    pricing = get_model_pricing(model_name=resolved_model, billing_tier=billing_tier)
+    resolved_tier = str(pricing["billing_tier"])
+    in_rate = float(pricing["input_per_1m_usd"])
+    out_rate = float(pricing["output_per_1m_usd"])
 
     normalized = _normalize_candidates(
         candidates=candidates,
@@ -663,10 +851,13 @@ def rerank_candidates(
 
     candidate_map = {c.item_id: c for c in normalized}
     original_ids = [c.item_id for c in normalized]
+    effective_max_output_tokens = _resolve_effective_max_output_tokens(
+        max_output_tokens, len(normalized)
+    )
     cache_key = make_cache_key(
         model=resolved_model,
         temperature=temperature,
-        max_output_tokens=max_output_tokens,
+        max_output_tokens=effective_max_output_tokens,
         clean_preferences=clean_prefs,
         candidates=normalized,
     )
@@ -680,6 +871,7 @@ def rerank_candidates(
                     json.dumps({"reranked_item_ids": cached["reranked_ranking"], "rationale": cached.get("explanation")}),
                     original_ids,
                 )
+                cached_model = cached.get("actual_model") or cached.get("model", resolved_model)
                 resp = GeminiResponse(
                     task_type="rerank",
                     success=True,
@@ -687,7 +879,14 @@ def rerank_candidates(
                     is_fallback=False,
                     is_mock=bool(cached.get("is_mock", False)),
                     cache_hit=True,
-                    model=cached.get("model", resolved_model),
+                    model=resolved_model,
+                    requested_model=requested_model,
+                    actual_model=cached_model,
+                    billing_tier=resolved_tier,
+                    cost_basis="cache_hit_zero_marginal_cost",
+                    input_cost_per_1m_usd=in_rate,
+                    output_cost_per_1m_usd=out_rate,
+                    actual_billed_cost_usd=0.0 if resolved_tier == "free_tier" else None,
                     original_ranking=original_ids,
                     reranked_ranking=reranked_ids,
                     aligned_candidates=[candidate_map[i].model_dump() for i in reranked_ids],
@@ -720,6 +919,10 @@ def rerank_candidates(
             attempts=0,
             cache_key=cache_key,
             is_mock=False,
+            requested_model=requested_model,
+            billing_tier=resolved_tier,
+            input_cost_per_1m_usd=in_rate,
+            output_cost_per_1m_usd=out_rate,
         )
         if telemetry is not None:
             telemetry.record(resp)
@@ -738,6 +941,10 @@ def rerank_candidates(
             attempts=0,
             cache_key=cache_key,
             is_mock=using_mock_client,
+            requested_model=requested_model,
+            billing_tier=resolved_tier,
+            input_cost_per_1m_usd=in_rate,
+            output_cost_per_1m_usd=out_rate,
         )
         if telemetry is not None:
             telemetry.record(resp)
@@ -750,10 +957,11 @@ def rerank_candidates(
         )
 
     prompt = _build_prompt(clean_prefs, normalized)
+    est_request_tokens = int(round((len(SYSTEM_INSTRUCTION) + len(prompt)) / 3.0)) + effective_max_output_tokens
     gen_config = genai_types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=temperature,
-        max_output_tokens=max_output_tokens,
+        max_output_tokens=effective_max_output_tokens,
         response_mime_type="application/json",
         response_schema=GeminiRerankOutput,
     )
@@ -761,9 +969,12 @@ def rerank_candidates(
     last_error_type = "api_error"
     last_error_msg = "Unknown error"
     attempts = 0
+    scheduled_wait_seconds = 0.0
 
     for attempt in range(max_retries + 1):
         attempts = attempt + 1
+        if scheduler is not None:
+            scheduled_wait_seconds += scheduler.acquire(estimated_tokens=est_request_tokens)
         try:
             response = client.models.generate_content(
                 model=resolved_model,
@@ -786,7 +997,16 @@ def rerank_candidates(
             c_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
             th_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
             t_tok = int(getattr(usage, "total_token_count", 0) or (p_tok + c_tok + th_tok))
-            cost_usd = _estimate_cost_usd(p_tok, c_tok + th_tok)
+            if scheduler is not None:
+                scheduler.record_actual_tokens(t_tok)
+            cost_usd = _estimate_cost_usd(
+                p_tok,
+                c_tok + th_tok,
+                model=resolved_model,
+                billing_tier=resolved_tier,
+            )
+            sdk_model_ver = getattr(response, "model_version", None)
+            actual_model_id = str(sdk_model_ver).strip() if sdk_model_ver else resolved_model
 
             source_label = "mock" if using_mock_client else "gemini_live"
             resp = GeminiResponse(
@@ -797,12 +1017,24 @@ def rerank_candidates(
                 is_mock=using_mock_client,
                 cache_hit=False,
                 model=resolved_model,
+                requested_model=requested_model,
+                actual_model=actual_model_id,
+                billing_tier=resolved_tier,
+                cost_basis=(
+                    "free_tier_billed_0_paid_equivalent_estimated"
+                    if resolved_tier == "free_tier"
+                    else "estimated_from_sdk_usage_metadata"
+                ),
+                input_cost_per_1m_usd=in_rate,
+                output_cost_per_1m_usd=out_rate,
+                actual_billed_cost_usd=0.0 if resolved_tier == "free_tier" else None,
                 original_ranking=original_ids,
                 reranked_ranking=reranked_ids,
                 aligned_candidates=[candidate_map[i].model_dump() for i in reranked_ids],
-                explanation=rationale or f"Reranked {len(reranked_ids)} candidates using {resolved_model}",
+                explanation=rationale or f"Reranked {len(reranked_ids)} candidates using {actual_model_id}",
                 error_type=None,
                 execution_time=round(time.perf_counter() - t_start, 6),
+                scheduled_wait_seconds=round(scheduled_wait_seconds, 6),
                 attempts=attempts,
                 prompt_tokens=p_tok,
                 completion_tokens=c_tok,
@@ -817,6 +1049,8 @@ def rerank_candidates(
                     cache_key,
                     {
                         "model": resolved_model,
+                        "requested_model": requested_model,
+                        "actual_model": actual_model_id,
                         "is_mock": using_mock_client,
                         "reranked_ranking": reranked_ids,
                         "explanation": resp.explanation,
@@ -858,8 +1092,11 @@ def rerank_candidates(
             )
             if retryable and attempt < max_retries:
                 backoff = retry_backoff_seconds * (2 ** attempt)
-                if backoff > 0:
-                    sleep_fn(backoff)
+                hint_delay = _extract_retry_delay_seconds(exc)
+                wait_sec = max(backoff, hint_delay) if hint_delay is not None else backoff
+                if wait_sec > 0:
+                    sleep_fn(wait_sec)
+                    scheduled_wait_seconds += wait_sec
                 continue
             break
 
@@ -872,6 +1109,11 @@ def rerank_candidates(
         attempts=attempts,
         cache_key=cache_key,
         is_mock=using_mock_client,
+        requested_model=requested_model,
+        billing_tier=resolved_tier,
+        input_cost_per_1m_usd=in_rate,
+        output_cost_per_1m_usd=out_rate,
+        scheduled_wait_seconds=scheduled_wait_seconds,
     )
     if telemetry is not None:
         telemetry.record(resp)

@@ -21,6 +21,9 @@ ENV/
 .env.*
 !.env.example
 local_settings.py
+*.pem
+*.key
+secrets.*
 
 # Databases, logs & caches
 *.sqlite3

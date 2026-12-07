@@ -48,10 +48,19 @@ from recommendation.benchmark_pipeline import (
     _df_to_trainset,
     evaluate_controlled_cold_start,
     extract_relevant_targets,
+    sample_stratified_users,
     tune_adaptive_cold_start_on_validation,
 )
 from recommendation.collaborative import get_top_n_predictions, predict_rating, train_svd_model
-from recommendation.config import CONFIG, POSITIVE_RATING_THRESHOLD
+from recommendation.config import (
+    CONFIG,
+    GEMINI_BILLING_TIER,
+    GEMINI_MAX_OUTPUT_TOKENS,
+    GEMINI_RPM_LIMIT,
+    GEMINI_TPM_LIMIT,
+    POSITIVE_RATING_THRESHOLD,
+    get_model_pricing,
+)
 from recommendation.content_based import (
     compute_content_features,
     get_user_content_recommendations,
@@ -79,8 +88,10 @@ from recommendation.evaluator import (
 )
 from recommendation.gemini_reranker import (
     GeminiTelemetryTracker,
+    QuotaAwareScheduler,
     SYSTEM_INSTRUCTION,
     _build_prompt,
+    _estimate_cost_usd,
     _normalize_candidates,
     _validate_user_preferences_no_leakage,
     build_rerank_candidates,
@@ -271,6 +282,8 @@ def _run_validation_pool_sensitivity(
     logger: logging.Logger,
     mmr_grid: Sequence[float] = (0.3, 0.5, 0.7, 0.9),
     max_prompt_sample_users: int = 25,
+    gemini_model: Optional[str] = None,
+    billing_tier: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run validation-only sensitivity analysis across candidate pool sizes C."""
     trainset = _df_to_trainset(train_df)
@@ -337,10 +350,13 @@ def _run_validation_pool_sensitivity(
         content_scores_by_user[u] = {iid: float(sc) for iid, sc in cont_pairs}
 
     rows: List[Dict[str, Any]] = []
-    # Observed gemini_100 empirical average: 2577.45 prompt tokens at C=20, 158.01 completion tokens
     sys_chars = len(SYSTEM_INSTRUCTION)
-    input_cost_1m = float(CONFIG.get("gemini_input_cost_per_1m", 0.15))
-    output_cost_1m = float(CONFIG.get("gemini_output_cost_per_1m", 0.60))
+    pricing_info = get_model_pricing(
+        model_name=gemini_model or str(CONFIG.get("gemini_model", "gemini-3.5-flash-lite")),
+        billing_tier=billing_tier,
+    )
+    input_cost_1m = float(pricing_info["input_per_1m_usd"])
+    output_cost_1m = float(pricing_info["output_per_1m_usd"])
 
     for pool_c in sorted_sizes:
         cand_recall_vals = [
@@ -694,6 +710,19 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MovieLens 100K Recommendation Evaluation CLI")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-users", type=int, default=None, help="Cap eligible test users (default: all)")
+    parser.add_argument(
+        "--user-sampling",
+        type=str,
+        choices=["first_sorted", "random", "stratified_random"],
+        default="first_sorted",
+        help="Cohort sampling method when --num-users caps eligible test users",
+    )
+    parser.add_argument(
+        "--sampling-strata",
+        type=int,
+        default=4,
+        help="Number of observed training-history quantile strata for stratified_random sampling",
+    )
     parser.add_argument("--top-k", type=str, default="5,10", help="Comma-separated K cutoffs")
     parser.add_argument("--methods", type=str, default="M1,M2,M3,M4,M5,M6")
     parser.add_argument("--cold-start-users", type=int, default=100)
@@ -721,6 +750,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--gemini-budget", type=int, default=0)
     parser.add_argument("--max-api-cost", type=float, default=0.50)
     parser.add_argument("--gemini-model", type=str, default=CONFIG["gemini_model"])
+    parser.add_argument("--gemini-rpm", type=int, default=GEMINI_RPM_LIMIT)
+    parser.add_argument("--gemini-tpm", type=int, default=GEMINI_TPM_LIMIT)
+    parser.add_argument("--gemini-max-retries", type=int, default=3)
+    parser.add_argument("--gemini-max-output-tokens", type=int, default=None)
+    parser.add_argument(
+        "--gemini-billing-tier",
+        type=str,
+        choices=["free_tier", "paid_standard", "custom"],
+        default=GEMINI_BILLING_TIER,
+    )
     parser.add_argument("--skip-cold-start", action="store_true")
     parser.add_argument(
         "--include-adaptive-cold-start",
@@ -773,18 +812,28 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     zero_relevant_users = [u for u in all_test_users if u not in test_targets or not test_targets[u]]
     eligible_users = [u for u in all_test_users if u in test_targets and test_targets[u]]
 
-    if args.num_users is not None:
-        eval_users = eligible_users[: args.num_users]
-    else:
-        eval_users = eligible_users
+    train_hist_counts: Dict[int, int] = (
+        loader.train_df["user_id"].value_counts().to_dict()
+        if not loader.train_df.empty
+        else {}
+    )
+    eval_users, sampling_info = sample_stratified_users(
+        eligible_users=eligible_users,
+        train_hist_counts={int(k): int(v) for k, v in train_hist_counts.items()},
+        n_users=args.num_users,
+        seed=args.seed,
+        n_strata=getattr(args, "sampling_strata", 4),
+        method=getattr(args, "user_sampling", "first_sorted"),
+    )
     eval_gt = {u: test_targets[u] for u in eval_users}
 
     logger.info(
-        "Test cohort: total_test_users=%d, eligible_users=%d, zero_relevant_test_users=%d, evaluated_users=%d",
+        "Test cohort: total_test_users=%d, eligible_users=%d, zero_relevant_test_users=%d, evaluated_users=%d, sampling=%s",
         len(all_test_users),
         len(eligible_users),
         len(zero_relevant_users),
         len(eval_users),
+        sampling_info.get("sampling_method"),
     )
 
     # Validation tuning ONLY (frozen before test)
@@ -832,6 +881,8 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                 pool_sizes=pool_sizes_list,
                 seed=args.seed,
                 logger=logger,
+                gemini_model=args.gemini_model,
+                billing_tier=getattr(args, "gemini_billing_tier", None),
             )
             if getattr(args, "select_pool_on_validation", False):
                 args.candidate_pool_size = pool_sensitivity["selected_candidate_pool_size"]
@@ -963,7 +1014,9 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         recs_by_method["M5"], latencies_by_method["M5"] = recs, lats
 
     # M6: Gemini reranking (strictly gated on real credentials, budget > 0, and cost guard)
-    gemini_telemetry = GeminiTelemetryTracker()
+    billing_tier = getattr(args, "gemini_billing_tier", GEMINI_BILLING_TIER)
+    model_pricing = get_model_pricing(args.gemini_model, billing_tier=billing_tier)
+    gemini_telemetry = GeminiTelemetryTracker(billing_tier=billing_tier)
     gemini_response_records: List[Dict[str, Any]] = []
     gemini_subset_summary_rows: List[Dict[str, Any]] = []
     gemini_subset_ci_map: Dict[str, Dict[str, Dict[str, float]]] = {}
@@ -973,7 +1026,14 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         "status": "not_requested" if "M6" not in requested_methods else "pending",
         "budget": args.gemini_budget,
         "max_api_cost_usd": args.max_api_cost,
+        "budget_halted": False,
         "model": args.gemini_model,
+        "requested_model": args.gemini_model,
+        "actual_models_used": {},
+        "billing_tier": billing_tier,
+        "pricing_metadata": model_pricing,
+        "candidate_pool_size": args.candidate_pool_size,
+        "sampling_method": sampling_info.get("sampling_method"),
         "reason": None,
         "subset_size": 0,
         "e2e_subset_size": 0,
@@ -1001,12 +1061,18 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             succ_recs: Dict[int, List[int]] = {}
             m6_lats: Dict[int, float] = {}
             succ_lats: Dict[int, float] = {}
+            rpm_limit = int(getattr(args, "gemini_rpm", GEMINI_RPM_LIMIT))
+            tpm_limit = int(getattr(args, "gemini_tpm", GEMINI_TPM_LIMIT))
+            scheduler = (
+                QuotaAwareScheduler(rpm_limit=rpm_limit, tpm_limit=tpm_limit)
+                if (rpm_limit > 0 or tpm_limit > 0)
+                else None
+            )
+            max_retries_arg = int(getattr(args, "gemini_max_retries", 3))
+            max_out_arg = getattr(args, "gemini_max_output_tokens", None)
+            max_out_tokens = int(max_out_arg) if max_out_arg is not None else GEMINI_MAX_OUTPUT_TOKENS
 
             for u in subset_users:
-                if gemini_telemetry.estimated_cost_usd >= args.max_api_cost:
-                    logger.warning("Halting Gemini calls: max_api_cost %.4f reached", args.max_api_cost)
-                    gemini_status["reason"] = f"Halted early at cost cap ${args.max_api_cost:.4f}"
-                    break
                 cands = build_rerank_candidates(
                     candidate_pools_m4[u],
                     user_id=u,
@@ -1024,12 +1090,41 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                     val_df=loader.val_df,
                     test_df=loader.test_df,
                 )
+                clean_prefs_chk = _validate_user_preferences_no_leakage(prefs, held_out_items=held_out_by_user[u])
+                prompt_preview = _build_prompt(clean_prefs_chk, cands)
+                est_p_tok = int(round((len(SYSTEM_INSTRUCTION) + len(prompt_preview)) / 3.0))
+                est_c_tok = 160 + max(0, len(cands) - 20) * 5
+                proj_req_cost = _estimate_cost_usd(
+                    est_p_tok,
+                    est_c_tok,
+                    model=args.gemini_model,
+                    billing_tier=billing_tier,
+                )
+                if (
+                    gemini_telemetry.estimated_cost_usd >= args.max_api_cost
+                    or (gemini_telemetry.estimated_cost_usd + proj_req_cost) > args.max_api_cost
+                ):
+                    msg = (
+                        f"Halted at explicit max_api_cost cap ${args.max_api_cost:.4f} after "
+                        f"{len(e2e_recs)}/{len(subset_users)} users "
+                        f"(accumulated_est=${gemini_telemetry.estimated_cost_usd:.6f}, "
+                        f"next_projected=${proj_req_cost:.6f})"
+                    )
+                    logger.warning(msg)
+                    gemini_status["budget_halted"] = True
+                    gemini_status["reason"] = msg
+                    break
+
                 res = rerank_candidates(
                     candidates=cands,
                     user_preferences=prefs,
                     held_out_items=held_out_by_user[u],
                     model=args.gemini_model,
+                    max_output_tokens=max_out_tokens,
+                    max_retries=max_retries_arg,
                     telemetry=gemini_telemetry,
+                    scheduler=scheduler,
+                    billing_tier=billing_tier,
                 )
                 total_u_lat = latencies_by_method.get("M4", {}).get(u, 0.0) + res.execution_time
                 m6_lats[u] = total_u_lat
@@ -1047,8 +1142,16 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                         "is_fallback": res.is_fallback,
                         "is_mock": res.is_mock,
                         "cache_hit": res.cache_hit,
+                        "requested_model": res.requested_model,
+                        "actual_model": res.actual_model,
+                        "billing_tier": res.billing_tier,
+                        "cost_basis": res.cost_basis,
+                        "input_cost_per_1m_usd": res.input_cost_per_1m_usd,
+                        "output_cost_per_1m_usd": res.output_cost_per_1m_usd,
+                        "actual_billed_cost_usd": res.actual_billed_cost_usd,
                         "error_type": res.error_type,
                         "attempts": res.attempts,
+                        "scheduled_wait_sec": res.scheduled_wait_seconds,
                         "api_latency_sec": res.execution_time,
                         "total_latency_sec": round(total_u_lat, 6),
                         "prompt_tokens": res.prompt_tokens,
@@ -1062,7 +1165,8 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                     }
                 )
 
-            gemini_status["status"] = "completed"
+            gemini_status["status"] = "halted_budget_cap" if gemini_status["budget_halted"] else "completed"
+            gemini_status["actual_models_used"] = dict(gemini_telemetry.actual_models_used)
             e2e_users = sorted(e2e_recs.keys())
             succ_users = sorted(succ_recs.keys())
             fb_count = sum(1 for rec in gemini_response_records if rec["is_fallback"])
@@ -1414,6 +1518,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
             "evaluated_warm_users_in_train": sum(1 for u in eval_users if u in train_user_set),
             "evaluated_cold_users_not_in_train": sum(1 for u in eval_users if u not in train_user_set),
         },
+        "sampling_procedure": sampling_info,
         "cold_start_isolation_audit": cold_start_isolation_audit,
         "split_statistics": loader.split_stats,
         "dataset_fingerprints": compute_dataset_fingerprints(),
@@ -1421,6 +1526,9 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     }
     with open(os.path.join(out_dir, "config.json"), "w", encoding="utf-8") as f:
         json.dump(config_payload, f, indent=2)
+    if sampling_info.get("sampling_method") != "full_population":
+        with open(os.path.join(out_dir, "sampling_procedure.json"), "w", encoding="utf-8") as f:
+            json.dump(sampling_info, f, indent=2)
 
     chart_paths = _generate_charts(
         os.path.join(out_dir, "charts"), summary_rows, ci_map, cold_start_rows

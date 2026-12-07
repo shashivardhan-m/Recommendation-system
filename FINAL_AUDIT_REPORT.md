@@ -34,7 +34,7 @@ The audit retains a **CONDITIONAL PASS** strictly because:
 | **Metrics & Deduplication (`#11–#12`)** | **Verified Pass** | Order-preserving deduplication, zero-relevant denominator handling, RMSE/MAE scoped strictly to SVD `M2`, verified in `test_metrics_and_statistics.py` & `test_recommendation.py`. |
 | **Stats, CIs & Raw-to-Doc Alignment (`#14–#17`)** | **Verified Pass** | Cross-checked all tables in `README.md`, `EXPERIMENT_RESULTS.md`, and `/research/` directly against `full_non_llm/*.csv` & `*.json`; every figure matches verbatim (`0` fabricated metrics; `M6` labeled pending). |
 | **Django Security & Templates (`#18–#19`, `#24`)** | **Verified Pass** | `django.contrib.auth` PBKDF2 hashing, `@staff_required`, `@require_POST` + CSRF, cache rate limits, user-isolated catalog/history/PDF export, `NO_UNSAFE_FILTERS` (`|safe`), and all 20 templates compile cleanly. |
-| **Automated Tests (`#20`)** | **Verified Pass** | **`72 passed, 1 warning`** in `pytest -v` (`0` failed, `0` skipped). |
+| **Automated Tests (`#20`)** | **Verified Pass** | **`78 passed, 1 warning`** in `pytest --cov` (`0` failed, `0` skipped; `79%` statement coverage). *(Updated 2026-12-07; see `FINAL_VERIFICATION_REPORT.md`.)* |
 | **Research Depth & Docs (`#23`, `#25`)** | **Verified Pass** | Complete 10-document suite with zero GAN/VAE/synthetic claims and verified DOIs (`10.1145/2827872`, `10.1109/MC.2009.263`, `10.1145/290941.291025`, `10.21105/joss.02174`). |
 
 ---
@@ -68,14 +68,14 @@ The audit retains a **CONDITIONAL PASS** strictly because:
 ## 4. Actual Verification Results (Re-Executed After Final Fixes)
 
 - **Python Bytecode Compilation:** `python3 -m compileall -q RecommendationSystems` -> exited `0` (`COMPILEALL_OK`).
-- **Django System & Migration Checks:**
-  - `DJANGO_DEBUG=False python3 manage.py check` -> `System check identified no issues (0 silenced).`
-  - `python3 manage.py makemigrations --check --dry-run` -> `No changes detected`
-  - `python3 manage.py migrate --noinput` -> `22` migrations `OK`
-  - `DJANGO_DEBUG=False python3 manage.py check --deploy` -> `5` expected non-HTTPS / dev-secret warnings (`security.W004`, `W008`, `W009`, `W012`, `W016` when `DJANGO_SECRET_KEY` and HTTPS flags are unset).
-- **Lint Check:** `flake8 --ignore=E501,W503,W504,E402,E203 --exclude=.git,__pycache__,ml-100k,models,experiments/results,migrations RecommendationSystems` -> exited `0` (`ruff` and `pip-audit` unavailable in host Anaconda).
-- **Full Pytest Suite (`pytest -v`):** **`75 passed, 1 warning`** (`0` failed, `0` skipped; includes SHA-256 tampered artifact rejection test, unit/integration/leakage/security/CSRF/rate-limit/E2E tests).
-- **Docker Build & Container Startup (`python:3.12-slim`):** `docker build -t recsys-audit:latest .` passed all `13/13` steps (`pip install -r requirements.txt && pip check`, `setup_dataset.py --verify-only`, `manage.py check`, `manage.py migrate --noinput`, `train_models.py --seed 42`), container booted with zero `.env` files inside `/app`, and HTTP `200` was observed on both `/` and `/research/`.
+- **Django System & Migration Checks (`2026-12-07`, Python `3.12.9` Venv):**
+  - `DJANGO_DEBUG=False python manage.py check` -> `System check identified no issues (0 silenced).`
+  - `python manage.py makemigrations --check --dry-run` -> `No changes detected`
+  - `python manage.py migrate --noinput` -> `22` migrations `OK`
+  - `DJANGO_DEBUG=False python manage.py check --deploy` -> `4` default non-HTTPS warnings (`security.W004`, `W008`, `W012`, `W016` when TLS/HSTS flags unset; `W005`, `W021` when HSTS subdomains/preload unset).
+- **Lint & Dependency Vulnerability Checks:** `ruff check .` -> **`All checks passed!`** (`0` errors after fixing `experiments/benchmark_hybrid.py`), `pip check` clean, `pip-audit -r requirements-lock.txt` -> **`No known vulnerabilities found`** (`0` CVEs after patching `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`).
+- **Full Pytest Suite with Coverage (`pytest --cov`):** **`78 passed, 1 warning`** (`0` failed, `0` skipped; **`79%` statement coverage = `2,853 / 3,597` statements**).
+- **Docker Build & Container Startup (`python:3.12-slim`):** `docker build` passed all `13/13` steps with non-root `appuser` and `gunicorn 25.3.0` (`collectstatic` + `migrate` + `train_models.py`), container booted cleanly with `/app/.env` absent, verified in-container auth/recommendations/Gemini fallback, and returned HTTP `200` on `/` and `/research/`. *(Note: remote GitHub Actions run `47774114371` on prior `d67b89e` failed before these local fixes and must be re-run after pushing.)*
 
 ---
 
@@ -89,7 +89,7 @@ The audit retains a **CONDITIONAL PASS** strictly because:
 | **Experimental Credibility** | **95 / 100** | Exemplary epistemic discipline—exact correspondence between raw CSV/JSON and reported tables, transparent negative findings (`M3`, cold-start `M1` lead, live `M6` non-improvement on accuracy), zero fake charts, and zero simulated LLM responses. |
 | **Security** | **87 / 100** | PBKDF2 auth, `@staff_required`, `@require_POST` + CSRF, HTTP `429` rate limits, user data isolation, `AIza`/`AQ.` secret redaction, prompt-injection guards, malformed UID `400` fix; docked 13 pts for historical git secrets (`5` legacy strings), per-process `LocMemCache`, and dev TLS flags off by default. |
 | **Testing** | **93 / 100** | Passing automated suite covering security, E2E flows, leakage detection, metric hand-calculations, mocked Gemini edge cases, and MLOps determinism (`AQ.` redaction & path fallback tests added); minor SciPy warning noted. |
-| **Reproducibility** | **89 / 100** | Deterministic seeds, automated dataset verification + SHA-256 fingerprints, `train_models.py` + `model_manifest.json`, lockfiles, CI YAML, Docker files, and reproducible `.env` loading; docked 11 pts because remote GitHub Actions CI and Docker builds remain unexecuted locally. |
+| **Reproducibility** | **93 / 100** | Deterministic seeds, automated dataset verification + SHA-256 fingerprints, `train_models.py` + `model_manifest.json`, `pip-audit`-clean lockfiles, CI YAML (`ruff`, `pip-audit`, `secret-scan`), Docker Gunicorn build + E2E startup verified (`2026-12-07`); docked 7 pts because remote GitHub Actions has not yet passed after local fixes. |
 | **Documentation** | **97 / 100** | Thorough, cohesive 10-document portfolio with exact formulas matching code, verified DOIs, zero unsupported claims, explicit limitations, and verified live `M6` + non-LLM tables. |
 | **Portfolio Readiness (Master's Admissions)** | **94 / 100** | Demonstrates substantial engineering rigor, honest scientific reporting (including negative live LLM findings), statistical sophistication, and strong software/MLOps maturity. Cleaning historical git secrets makes it publication/admissions-grade without caveats. |
 

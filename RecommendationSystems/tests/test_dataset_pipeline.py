@@ -363,6 +363,39 @@ class TestValidationTuningAndControlledColdStart(unittest.TestCase):
         self.assertEqual(len(adap_k3), 10)
         self.assertTrue(rec_ids.isdisjoint(obs_ids | val_ids))
 
+    def test_stratified_random_user_sampling_reproducibility_and_balance(self):
+        test_targets = benchmark_pipeline.extract_relevant_targets(self.loader.test_df)
+        eligible = sorted(test_targets.keys())
+        train_counts = {
+            int(k): int(v) for k, v in self.loader.train_df["user_id"].value_counts().to_dict().items()
+        }
+
+        s1, info1 = benchmark_pipeline.sample_stratified_users(
+            eligible, train_counts, 100, seed=42, n_strata=4, method="stratified_random"
+        )
+        s2, info2 = benchmark_pipeline.sample_stratified_users(
+            eligible, train_counts, 100, seed=42, n_strata=4, method="stratified_random"
+        )
+        s_other, _ = benchmark_pipeline.sample_stratified_users(
+            eligible, train_counts, 100, seed=99, n_strata=4, method="stratified_random"
+        )
+        s_first, _ = benchmark_pipeline.sample_stratified_users(
+            eligible, train_counts, 100, seed=42, method="first_sorted"
+        )
+
+        self.assertEqual(len(s1), 100)
+        self.assertEqual(len(set(s1)), 100)
+        self.assertEqual(s1, s2)
+        self.assertNotEqual(s1, s_other)
+        self.assertNotEqual(s1, s_first)
+        self.assertEqual(info1["selected_user_ids"], s1)
+        self.assertEqual(len(info1["strata"]), 4)
+        self.assertEqual(sum(st["sample_count"] for st in info1["strata"]), 100)
+        # Stratification prevents severe mean history skew relative to the 887-user population
+        pop_mean = info1["population_history_stats"]["mean"]
+        samp_mean = info1["sample_history_stats"]["mean"]
+        self.assertLess(abs(samp_mean - pop_mean) / pop_mean, 0.15)
+
 
 if __name__ == "__main__":
     unittest.main()

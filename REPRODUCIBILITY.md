@@ -4,7 +4,7 @@ This guide documents the exact steps to reproduce dependency installation, Movie
 
 ## 1. Supported Python Versions & Dependencies
 
-- **Supported Python:** `>=3.10,<3.14` (tested and verified on Python `3.13.5`; CI matrix tests `3.11`, `3.12`, and `3.13`).
+- **Supported Python:** `>=3.10,<3.14` (full CI verification executed on Python `3.12.9` isolated venv; host checked on Python `3.13`; CI matrix tests `3.11`, `3.12`, and `3.13`).
 - **Runtime manifest:** [requirements.txt](requirements.txt)
 - **Pinned runtime lockfile:** [requirements-lock.txt](requirements-lock.txt)
 - **Development, test, lint & vulnerability tools:** [requirements-dev.txt](requirements-dev.txt)
@@ -121,19 +121,43 @@ Each benchmark writes `summary_metrics.csv`, `per_user_metrics.csv`, `statistica
 All tests run cleanly **without** `GOOGLE_API_KEY`:
 
 ```bash
-python -m compileall -q RecommendationSystems
+python -m compileall -q .
+ruff check .
+pip check
+pip-audit -r requirements-lock.txt
 cd RecommendationSystems
-python manage.py check
+DJANGO_DEBUG=False python manage.py check
+DJANGO_DEBUG=False python manage.py check --deploy
 python manage.py makemigrations --check --dry-run
 python manage.py migrate --noinput
 cd ..
 pytest --cov --cov-report=term-missing
-ruff check .
-pip check
-pip-audit -r requirements-lock.txt
 ```
 
-Note: In environments where optional `pytest-django` is not installed, `RecommendationSystems/conftest.py` automatically bootstraps Django and an in-memory test database so `pytest` executes all Django security, E2E, and ML unit tests seamlessly (`69 passed, 1 warning` verified offline; measured statement coverage `2520/3208 = 78.6%` via Python stdlib `trace`). Where `ruff` or `pip-audit` are unavailable in an offline host environment, `flake8` checks equivalent unused-import/syntax rules locally and full `ruff` / `pytest-cov` / `pip-audit` steps execute in GitHub Actions CI.
+Verified on **2026-12-07** in a clean Python `3.12.9` virtual environment (`requirements-dev.txt`): **`78 passed, 1 warning`**, **`79%` statement coverage (`2,853 / 3,597` statements)**, **`0` `ruff` errors**, **`pip check` clean**, **`pip-audit -r requirements-lock.txt` clean (`0` CVEs)**, **`manage.py check` (`0` issues)**, **`manage.py check --deploy`** (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS warnings `W005, W021` when TLS/HSTS env flags are set), and **`makemigrations --check --dry-run`** (`No changes detected`). *(In minimal environments lacking `pytest-django`, [`RecommendationSystems/conftest.py`](RecommendationSystems/conftest.py) automatically bootstraps Django and an in-memory SQLite DB.)*
+
+For the stratified, validation-selected (`C = 100, λ = 0.50`) Gemini benchmark (`gemini_randomized_v2/`):
+
+```bash
+cd RecommendationSystems
+python experiments/run_benchmark.py \
+  --seed 42 \
+  --num-users 100 \
+  --user-sampling stratified_random \
+  --sampling-strata 4 \
+  --methods M4,M5,M6 \
+  --candidate-pool-sizes 20,50,100,200 \
+  --select-pool-on-validation \
+  --skip-cold-start \
+  --gemini-budget 100 \
+  --max-api-cost 0.50 \
+  --gemini-model gemini-3.5-flash-lite \
+  --gemini-rpm 12 \
+  --gemini-tpm 200000 \
+  --gemini-max-retries 3 \
+  --gemini-billing-tier free_tier \
+  --output-dir experiments/results/gemini_randomized_v2
+```
 
 ## 8. Continuous Integration & Container Execution
 
