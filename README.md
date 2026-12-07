@@ -2,7 +2,7 @@
 
 A reproducible recommender-systems research codebase and Django workbench evaluating Popularity (`M1`), Surprise SVD (`M2`), 19-Genre Content-Based Filtering (`M3`), Weighted Hybrid Fusion (`M4`), MMR Diversity Reranking (`M5`), Adaptive Cold-Start Weighting (`A1`–`A3`), and Google Gemini Listwise Reranking (`M6`) on **MovieLens 100K**.
 
-> **Research Integrity Notice:** This repository is a course/portfolio engineering and empirical benchmark project, **not published peer-reviewed research**. All metrics come verbatim from saved artifacts under [`RecommendationSystems/experiments/results/`](RecommendationSystems/experiments/results/). Offline benchmarks (`M1`–`M5`) cover the full eligible test cohort (`N = 887`), while live `gemini-3.5-flash-lite` (`M6`) results come from budget-capped subsets (`gemini_smoke_5/` `N = 5`; `gemini_100/` `N = 100`, `86` live API responses + `14` deterministic rate-limit fallbacks). Live Gemini reranking showed **no statistically demonstrated accuracy advantage** over deterministic baselines (`p >= 0.17`).
+> **Research Integrity Notice:** This repository is a course/portfolio engineering and empirical benchmark project, **not published peer-reviewed research**. All metrics come verbatim from saved artifacts under [`RecommendationSystems/experiments/results/`](RecommendationSystems/experiments/results/). Offline benchmarks (`M1`–`M5`) cover the full eligible test cohort (`N = 887`), while live `gemini-3.5-flash-lite` (`M6`) results come from budget-capped runs: `gemini_smoke_5/` (`N = 5`), `gemini_100/` (`N = 100`, `86` live + `14` `429` fallbacks, `C = 20`), and stratified `gemini_randomized_v2/` (`N = 100`, `70` live + `2` cache + `28` `503`/validation fallbacks, `C = 100`). Live Gemini reranking showed **no statistically demonstrated accuracy advantage** over deterministic baselines across either `C = 20` or `C = 100`.
 
 ---
 
@@ -43,7 +43,7 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 | [`per_user_v2/`](RecommendationSystems/experiments/results/per_user_v2/) *(Improved)* | Per-user `70/15/15` | `887` test (`100` cold) | `C = 100`, $\lambda = 0.50$ *(val-frozen)* | Pool sensitivity (`C ∈ {20,50,100,200}`), improved `M5`, corrected `val_df`-excluded cold-start (`A1`–`A3`) |
 | [`global_temporal/`](RecommendationSystems/experiments/results/global_temporal/) *(Global-Temporal)* | Wall-clock `70/15/15` | `212` test (`56` cold) | `C = 50`, $\lambda = 0.70$ *(val-frozen)* | Strict cross-user temporal holdout (`train <= 1998-02-09`, `test >= 1998-03-27`; `73.1%` cold users) |
 | [`gemini_smoke_5/`](RecommendationSystems/experiments/results/gemini_smoke_5/) & [`gemini_100/`](RecommendationSystems/experiments/results/gemini_100/) | Per-user `70/15/15` | `5` / `100` (`first_sorted`) | `C = 20`, $\lambda = 0.30$ | Live `gemini-3.5-flash-lite` `M6` vs. `M4`/`M5` (`86` live + `14` fallbacks in `gemini_100`) |
-| [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) | Per-user `70/15/15` | `100` (`stratified_random`) | `C = 100`, $\lambda = 0.50$ | Unbiased 4-quartile stratified cohort at validation-frozen `C=100` (`M4`/`M5` done; `M6` pending API key) |
+| [`gemini_randomized_v2/`](RecommendationSystems/experiments/results/gemini_randomized_v2/) | Per-user `70/15/15` | `100` (`stratified_random`) | `C = 100`, $\lambda = 0.50$ | Stratified 4-quartile `C=100` live Gemini (`70` live + `2` cache + `28` fallbacks vs. `M4`/`M5`) |
 
 ---
 
@@ -102,9 +102,10 @@ Under non-overlapping wall-clock windows (`train <= 1998-02-09`, `test >= 1998-0
 | **`gemini_100` `M5`** *(E2E)* | 100 | 20 | **0.0580** | **0.0667** | **0.0801** `[0.0567, 0.1055]` | **0.5378** `[0.5124, 0.5628]` | 2.93 ms |
 | **`gemini_100` `M6_e2e`** *(86 live + 14 fallback)* | 100 | 20 | 0.0520 | 0.0616 | 0.0739 `[0.0499, 0.1003]` | 0.4775 `[0.4532, 0.5014]` | **2744.14 ms** |
 | **`gemini_100` `M6_succ`** *(Live only)* | 86 | 20 | 0.0523 | 0.0649 | 0.0773 `[0.0502, 0.1060]` | 0.4733 `[0.4456, 0.5001]` | 2570.70 ms |
-| **`gemini_randomized_v2` `M4`** *(Stratified)* | 100 | 100 | **0.0400** | **0.0519** | **0.0524** `[0.0328, 0.0748]` | 0.4056 `[0.3744, 0.4382]` | 3.32 ms |
-| **`gemini_randomized_v2` `M5`** *(Stratified)* | 100 | 100 | 0.0370 | 0.0492 | 0.0452 `[0.0281, 0.0652]` | **0.6262** `[0.5998, 0.6518]` | 4.03 ms |
-| **`gemini_randomized_v2` `M6`** *(Stratified)* | 100 | 100 | *pending* | *pending* | *Awaits `GOOGLE_API_KEY`* | *pending* | *pending* |
+| **`gemini_randomized_v2` `M4`** *(Stratified)* | 100 | 100 | **0.0400** | **0.0519** | **0.0524** `[0.0328, 0.0748]` | 0.4056 `[0.3744, 0.4382]` | 3.24 ms |
+| **`gemini_randomized_v2` `M5`** *(Stratified)* | 100 | 100 | 0.0370 | 0.0492 | 0.0452 `[0.0281, 0.0652]` | **0.6262** `[0.5998, 0.6518]` | 4.08 ms |
+| **`gemini_randomized_v2` `M6_e2e`** *(72 succ + 28 fallback)* | 100 | 100 | 0.0380 | 0.0500 | 0.0508 `[0.0312, 0.0735]` | 0.4293 `[0.3978, 0.4608]` | **12122.87 ms** |
+| **`gemini_randomized_v2` `M6_succ`** *(70 live + 2 cache)* | 72 | 100 | 0.0361 | 0.0488 | 0.0468 `[0.0258, 0.0711]` | 0.4611 `[0.4246, 0.4953]` | 9535.46 ms |
 
 *Note: On the 5-user pre-check (`gemini_smoke_5/`, `5/5` live successes), `NDCG@10` was `M4 = 0.1953`, `M5 = 0.1895`, `M6 = 0.1851`.*
 
@@ -119,9 +120,9 @@ Under non-overlapping wall-clock windows (`train <= 1998-02-09`, `test >= 1998-0
 
 ## 7. Gemini Negative Results, Latency, Diversity & Pricing
 
-- **No Accuracy Advantage (Negative Result for RQ2):** On paired identical `gemini_100` users and top-20 pools, `M6` trails both `M4` and `M5` in E2E (`0.0739` vs. `0.0775` / `0.0801`) and live-success (`0.0773` vs. `0.0815` / `0.0840`) evaluations (`M4 -> M6 NDCG@10 Δ = -0.0036 [-0.0112, +0.0038]`, `M5 -> M6 Δ = -0.0062`; all Holm accuracy $p \ge 0.17$).
-- **Latency & Diversity Trade-Offs (RQ3, RQ5):** Live `M6` lifts `ILD@10` over `M4` (`+0.0598` E2E, $p_t = 7.46 \times 10^{-11}$), yet delivers half the diversity gain of deterministic MMR (`M5 = 0.5378` vs. `M6 = 0.4775`, $p_t = 1.75 \times 10^{-15}$) while increasing per-user latency **`~936x`** (`2744.14 ms` vs. `2.93 ms` for `M5`) and hitting **`14.0%` HTTP `429` rate-limit fallbacks** across `144` attempts (`273,546` tokens).
-- **Verified Pricing Accounting:** Pre-correction artifact logs in `gemini_100/` (`$0.048142`) and `gemini_smoke_5/` (`$0.002714`) applied legacy `$0.15 / $0.60` defaults per 1M tokens. Under verified `gemini-3.5-flash-lite` Paid Tier rates ([`ai.google.dev/gemini-api/docs/pricing`](https://ai.google.dev/gemini-api/docs/pricing), `$0.30` input / `$2.50` output per 1M tokens), **Paid Tier equivalents are `$0.116826`** (`gemini_100`) and **`$0.006600`** (`gemini_smoke_5`), while **actual Free Tier billed cost is `$0.00`**. Projected Paid Tier equivalent for `gemini_randomized_v2` (`100` users at `C = 100`) is `$0.3181` at 4 chars/tok (`~$0.39–$0.48` calibrated).
+- **No Accuracy Advantage (Negative Result for RQ2):** On `gemini_100` (`C=20`), `M6` trails both `M4` and `M5` in E2E (`0.0739` vs. `0.0775` / `0.0801`) and live-success (`0.0773` vs. `0.0815` / `0.0840`) evaluations (`p_Holm >= 0.17`). On unbiased stratified `gemini_randomized_v2` (`C=100`, `Candidate Recall = 0.2011`), `M6` again shows **zero significant accuracy gains** (`M4 -> M6_e2e NDCG@10 = -0.0016 [-0.0067, +0.0030]`, `p_Holm = 1.0`; `M6_succ = 0.0468` vs. `M4_succ = 0.0491`, `M5_succ = 0.0463`, all Holm accuracy `p >= 0.21`), while `P@5` slightly ticks up (`0.0520` vs `0.0500`, `p_Holm >= 0.37`, non-significant; non-significance is not proof of equivalence).
+- **Latency, Diversity & Reliability Trade-Offs (RQ3, RQ5):** On `gemini_100` (`C=20`), `M6` lifted `ILD@10` over `M4` (`+0.0598`) while trailing `M5` (`0.4775` vs. `0.5378`) at `~936x` latency (`2744.14 ms`) and `14.0%` HTTP `429` fallbacks. At `C=100` (`gemini_randomized_v2`), `M6_e2e` achieves half the diversity lift over `M4` (`0.4293` vs. `0.4056`, `p_t = 0.0034`) and still trails `M5` substantially (`0.6262`, `p_t = 1.15e-29`, `d_z = -1.655`), while suffering **`28.0%` fallbacks** (`14` transient `503` `server_error`s + `14` `validation_error`s from out-of-pool hallucinated/missing IDs caught by permutation validation) at **`~2,973x` slower E2E latency** (`12,122.87 ms`, median `8,661.75 ms`, `P95 29,849.63 ms`, including `603.73 s` scheduler waits).
+- **Verified Pricing Accounting:** Pre-correction artifact logs in `gemini_100/` (`$0.048142`) and `gemini_smoke_5/` (`$0.002714`) applied legacy `$0.15 / $0.60` defaults per 1M tokens. Under verified `gemini-3.5-flash-lite` Paid Tier rates ([`ai.google.dev/gemini-api/docs/pricing`](https://ai.google.dev/gemini-api/docs/pricing), `$0.30` input / `$2.50` output per 1M tokens), **Paid Tier equivalents are `$0.116826`** (`gemini_100`), **`$0.006600`** (`gemini_smoke_5`), and **`$0.354082`** (`gemini_randomized_v2`, `839,589` total tokens: `793,132` prompt + `46,457` completion under `$0.50` cap), while **actual Free Tier billed cost is `$0.00`**.
 
 ---
 
@@ -174,21 +175,20 @@ See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for locked installs (`requirements-
 ## 10. Testing, Security & CI Status
 
 Executed **2026-12-07** in an isolated Python `3.12.9` virtual environment (`requirements-dev.txt`) offline without `GOOGLE_API_KEY`:
-- **`pytest --cov`**: **`78 passed, 1 warning`** (`0` failed, `0` skipped), **`79%` statement coverage (`2,854 / 3,597` statements)**.
-- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q .`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, `manage.py migrate`, and non-root Gunicorn `Dockerfile` build/E2E test (`200 / 403 / fallback`) all passed locally.
-- **Unresolved Security & Remote CI Disclosures:**
-  1. Historical Git commits `91770f8` (introduced `2` `AIza...` literals in `RecommendationSystems/users/views.py`) and `df0d688` (inherited snapshot before deletion in `7611c4e`) still expose those historical blobs on GitHub until confirmed revoked by the owner and scrubbed with `git-filter-repo` ([SECURITY.md](SECURITY.md)).
-  2. Remote GitHub Actions run `47790694512` (`93ce032`) passed `dependency-vulnerability-scan`, `secret-scan`, `quality-and-tests (3.12)`, and `quality-and-tests (3.13)`, while `quality-and-tests (3.11)` failed at `Install dependencies` because `Django>=6.0.8` requires Python `>=3.12`. Python `3.11` has now been removed from [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`>=3.12` in [`pyproject.toml`](pyproject.toml)), pending owner approval to push.
+- **`pytest --cov`**: **`78 passed, 1 warning`** (`0` failed, `0` skipped), **`79%` statement coverage (`2,852 / 3,597` statements)**.
+- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q RecommendationSystems experiments`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, `manage.py migrate`, and non-root Gunicorn `Dockerfile` build/E2E test (`200 / 403 / fallback`) all passed locally.
+- **GitHub Actions CI Status:** Remote workflow run [`47795254898`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47795254898) (`1ff3da5`) **passed all 4 jobs (`4/4` green)**: `dependency-vulnerability-scan`, `secret-scan`, `quality-and-tests (3.12)`, and `quality-and-tests (3.13)`.
+- **Unresolved Security Disclosure:** Historical Git commits `91770f8` (introduced `2` `AIza...` literals in `RecommendationSystems/users/views.py`) and `df0d688` (inherited snapshot before deletion in `7611c4e`) still expose those historical blobs on GitHub until confirmed revoked by the owner and scrubbed with `git-filter-repo` ([SECURITY.md](SECURITY.md)).
 
 ---
 
 ## 11. Known Limitations & Future Work
 
 1. **Coarse Features:** MovieLens 100K provides only 19 binary genres (`M3 NDCG@10 = 0.0208`); richer plot/text metadata could change both `M3` and `M6` behavior.
-2. **Gemini Pending at `C = 100`:** `gemini_randomized_v2/` completed `M4`/`M5` on the stratified cohort, while live `M6` awaits `GOOGLE_API_KEY`.
+2. **Gemini Hallucination & API Reliability at `C = 100`:** In `gemini_randomized_v2/`, increasing candidate pool size from `20` to `100` raised LLM fallback rate from `14.0%` (`429`) to `28.0%` (`14` transient `503` errors + `14` out-of-pool/missing-ID validation rejections) and increased latency to `12.1 s/user`.
 3. **Production Deployment Caveats:** Multi-worker Gunicorn rate limiting requires switching `LocMemCache` to Redis, plus configuring TLS/HSTS environment flags and an external persistent DB.
 
-**Future Directions:** Run live `M6` on `gemini_randomized_v2/` (`C = 100`) with `QuotaAwareScheduler` pacing; evaluate textual synopses/embeddings on MovieLens 1M / Amazon Reviews; combine adaptive cold-start weighting with post-hoc MMR. See [LIMITATIONS.md](LIMITATIONS.md).
+**Future Directions:** Test pairwise/listwise prompt compression or embedding side-information to curb `C = 100` ID hallucinations; evaluate textual synopses on MovieLens 1M / Amazon Reviews; combine adaptive cold-start weighting with post-hoc MMR. See [LIMITATIONS.md](LIMITATIONS.md).
 
 ---
 

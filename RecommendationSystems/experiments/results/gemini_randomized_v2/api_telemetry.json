@@ -1,13 +1,15 @@
 {
   "gemini_evaluation": {
     "requested": true,
-    "status": "pending",
+    "status": "completed",
     "budget": 100,
     "max_api_cost_usd": 0.5,
     "budget_halted": false,
     "model": "gemini-3.5-flash-lite",
     "requested_model": "gemini-3.5-flash-lite",
-    "actual_models_used": {},
+    "actual_models_used": {
+      "gemini-3.5-flash-lite": 100
+    },
     "billing_tier": "free_tier",
     "pricing_metadata": {
       "requested_model": "gemini-3.5-flash-lite",
@@ -22,39 +24,114 @@
     },
     "candidate_pool_size": 100,
     "sampling_method": "stratified_random",
-    "reason": "GOOGLE_API_KEY / GEMINI_API_KEY not configured",
-    "subset_size": 0,
-    "e2e_subset_size": 0,
-    "successful_subset_size": 0,
-    "fallback_count": 0,
-    "fallback_rate": 0.0,
-    "successful_only_metrics": null,
-    "end_to_end_metrics": null,
-    "subset_traditional_comparison": null
+    "reason": null,
+    "subset_size": 100,
+    "e2e_subset_size": 100,
+    "successful_subset_size": 72,
+    "fallback_count": 28,
+    "fallback_rate": 0.28,
+    "successful_only_metrics": {
+      "precision_at_k": 0.036111111111111115,
+      "recall_at_k": 0.048759386718945544,
+      "ndcg_at_k": 0.046792574271254696,
+      "hit_rate_at_k": 0.2638888888888889,
+      "map_at_k": 0.019668944738389184,
+      "mrr_at_k": 0.10738536155202821,
+      "catalog_coverage": 6.718192627824019,
+      "ild": 0.4610885905400536,
+      "novelty": 9.114768740664639,
+      "popularity_bias": 162.3027777777778,
+      "n_users": 72,
+      "n_zero_relevant_users": 0,
+      "n_recommendations": 720
+    },
+    "end_to_end_metrics": {
+      "precision_at_k": 0.038000000000000006,
+      "recall_at_k": 0.050012963343845696,
+      "ndcg_at_k": 0.05078381740980161,
+      "hit_rate_at_k": 0.26,
+      "map_at_k": 0.022173809523809523,
+      "mrr_at_k": 0.11431746031746032,
+      "catalog_coverage": 7.37217598097503,
+      "ild": 0.42934707481561696,
+      "novelty": 9.112157966000494,
+      "popularity_bias": 162.56,
+      "n_users": 100,
+      "n_zero_relevant_users": 0,
+      "n_recommendations": 1000
+    },
+    "subset_traditional_comparison": {
+      "M4": {
+        "precision_at_k": 0.04,
+        "recall_at_k": 0.05186577719665955,
+        "ndcg_at_k": 0.05241843280013622,
+        "hit_rate_at_k": 0.26,
+        "map_at_k": 0.022938095238095237,
+        "mrr_at_k": 0.11323412698412698,
+        "catalog_coverage": 7.074910820451843,
+        "ild": 0.4055735143259285,
+        "novelty": 9.149248839279249,
+        "popularity_bias": 159.14200000000002,
+        "n_users": 100,
+        "n_zero_relevant_users": 0,
+        "n_recommendations": 1000
+      },
+      "M5": {
+        "precision_at_k": 0.037000000000000005,
+        "recall_at_k": 0.04917053208229678,
+        "ndcg_at_k": 0.04519577530168367,
+        "hit_rate_at_k": 0.28,
+        "map_at_k": 0.017656150793650797,
+        "mrr_at_k": 0.09921825396825396,
+        "catalog_coverage": 7.37217598097503,
+        "ild": 0.6261886801441297,
+        "novelty": 9.0644980531409,
+        "popularity_bias": 166.10499999999996,
+        "n_users": 100,
+        "n_zero_relevant_users": 0,
+        "n_recommendations": 1000
+      }
+    }
   },
   "telemetry": {
     "billing_tier": "free_tier",
-    "total_requests": 0,
-    "live_successes": 0,
-    "cache_hits": 0,
+    "total_requests": 100,
+    "live_successes": 70,
+    "cache_hits": 2,
     "mock_successes": 0,
-    "fallbacks": 0,
-    "total_attempts": 0,
-    "mean_latency_seconds": 0.0,
-    "total_latency_seconds": 0.0,
-    "total_scheduled_wait_seconds": 0.0,
-    "prompt_tokens": 0,
-    "completion_tokens": 0,
+    "fallbacks": 28,
+    "total_attempts": 197,
+    "mean_latency_seconds": 12.119624,
+    "total_latency_seconds": 1211.962417,
+    "total_scheduled_wait_seconds": 603.729026,
+    "prompt_tokens": 793132,
+    "completion_tokens": 46457,
     "thoughts_tokens": 0,
-    "total_tokens": 0,
-    "estimated_cost_usd": 0.0,
-    "paid_tier_equivalent_cost_usd": 0.0,
+    "total_tokens": 839589,
+    "estimated_cost_usd": 0.3540821,
+    "paid_tier_equivalent_cost_usd": 0.3540821,
     "actual_billed_cost_usd": 0.0,
     "cost_disclaimer": "estimated_cost_usd / paid_tier_equivalent_cost_usd apply verified published Paid Tier token rates to SDK usage_metadata counts; actual_billed_cost_usd is $0.00 under Google AI Studio Free Tier or null (unverified against Cloud Billing) under Paid Tier.",
-    "models_used": {},
-    "requested_models_used": {},
-    "actual_models_used": {},
-    "pricing_applied": {},
-    "failures_by_type": {}
+    "models_used": {
+      "gemini-3.5-flash-lite": 100
+    },
+    "requested_models_used": {
+      "gemini-3.5-flash-lite": 100
+    },
+    "actual_models_used": {
+      "gemini-3.5-flash-lite": 100
+    },
+    "pricing_applied": {
+      "gemini-3.5-flash-lite": {
+        "input_per_1m_usd": 0.3,
+        "output_per_1m_usd": 2.5,
+        "billing_tier": "free_tier",
+        "cost_basis": "fallback_zero_cost"
+      }
+    },
+    "failures_by_type": {
+      "validation_error": 14,
+      "server_error": 14
+    }
   }
 }

@@ -86,8 +86,8 @@
     "alpha_trials": [
       {
         "alpha": 0.0,
-        "ndcg@10": 0.027424535168061794,
-        "precision@10": 0.01893095768374165
+        "ndcg@10": 0.02716610360973601,
+        "precision@10": 0.018819599109131405
       },
       {
         "alpha": 0.25,
@@ -148,8 +148,8 @@
         "val_recall@10_fixed_lam": 0.050333807382825425,
         "val_ild@10_fixed_lam": 0.523044501550509,
         "val_coverage@10_fixed_lam": 12.72294887039239,
-        "latency_mean_ms_fixed_lam": 4.884528745103727,
-        "latency_p95_ms_fixed_lam": 5.45679978094995,
+        "latency_mean_ms_fixed_lam": 5.605584326669997,
+        "latency_p95_ms_fixed_lam": 6.268418795662,
         "best_val_mmr_lambda": 0.3,
         "val_ndcg@10_best_lam": 0.05394593855514749,
         "val_ild@10_best_lam": 0.523044501550509,
@@ -170,8 +170,8 @@
         "val_recall@10_fixed_lam": 0.05070607025422017,
         "val_ild@10_fixed_lam": 0.6414478763360777,
         "val_coverage@10_fixed_lam": 13.198573127229487,
-        "latency_mean_ms_fixed_lam": 5.11961860944183,
-        "latency_p95_ms_fixed_lam": 5.775961786275729,
+        "latency_mean_ms_fixed_lam": 5.840299207144697,
+        "latency_p95_ms_fixed_lam": 6.497770664282143,
         "best_val_mmr_lambda": 0.3,
         "val_ndcg@10_best_lam": 0.05479190557074256,
         "val_ild@10_best_lam": 0.6414478763360777,
@@ -190,13 +190,13 @@
         "val_ndcg@10_fixed_lam": 0.05490683982169095,
         "val_precision@10_fixed_lam": 0.04175946547884187,
         "val_recall@10_fixed_lam": 0.05027752997588831,
-        "val_ild@10_fixed_lam": 0.7200554755580502,
+        "val_ild@10_fixed_lam": 0.7200307292081368,
         "val_coverage@10_fixed_lam": 14.090368608799048,
-        "latency_mean_ms_fixed_lam": 5.439865211012435,
-        "latency_p95_ms_fixed_lam": 6.006557005457579,
+        "latency_mean_ms_fixed_lam": 6.11103670337115,
+        "latency_p95_ms_fixed_lam": 6.787531357258558,
         "best_val_mmr_lambda": 0.5,
         "val_ndcg@10_best_lam": 0.05542414071320897,
-        "val_ild@10_best_lam": 0.6193996536269101,
+        "val_ild@10_best_lam": 0.6193813021885582,
         "mean_prompt_chars": 23806.9,
         "est_prompt_tokens_per_req": 5951.7,
         "est_completion_tokens_per_req": 558.0,
@@ -212,13 +212,13 @@
         "val_ndcg@10_fixed_lam": 0.053230498902133966,
         "val_precision@10_fixed_lam": 0.040311804008908686,
         "val_recall@10_fixed_lam": 0.0487598599536762,
-        "val_ild@10_fixed_lam": 0.7916521559189493,
+        "val_ild@10_fixed_lam": 0.7916436551347509,
         "val_coverage@10_fixed_lam": 14.090368608799048,
-        "latency_mean_ms_fixed_lam": 6.1344033265838975,
-        "latency_p95_ms_fixed_lam": 6.734863226301968,
+        "latency_mean_ms_fixed_lam": 6.791522000441307,
+        "latency_p95_ms_fixed_lam": 7.487860752735287,
         "best_val_mmr_lambda": 0.5,
         "val_ndcg@10_best_lam": 0.05503360231989678,
-        "val_ild@10_best_lam": 0.6899325602397531,
+        "val_ild@10_best_lam": 0.6899142088014013,
         "mean_prompt_chars": 44787.0,
         "est_prompt_tokens_per_req": 11196.7,
         "est_completion_tokens_per_req": 1058.0,
@@ -491,18 +491,18 @@
     }
   },
   "provenance": {
-    "recorded_at_utc": "2026-12-07T08:42:01.310500+00:00",
-    "python_version": "3.13.5",
-    "git_commit": null,
+    "recorded_at_utc": "2026-12-07T10:36:29.083172+00:00",
+    "python_version": "3.12.9",
+    "git_commit": "1ff3da5",
     "packages": {
-      "Django": "6.0.3",
-      "numpy": "2.1.3",
-      "pandas": "2.2.3",
-      "scikit-learn": "1.6.1",
+      "Django": "6.0.11",
+      "numpy": "2.5.5",
+      "pandas": "2.3.3",
+      "scikit-learn": "1.9.1",
       "scikit-surprise": "1.1.5",
-      "scipy": "1.15.3",
+      "scipy": "1.18.1",
       "pydantic": "2.14.4",
-      "google-genai": "3.6.1"
+      "google-genai": "3.7.0"
     }
   }
 }

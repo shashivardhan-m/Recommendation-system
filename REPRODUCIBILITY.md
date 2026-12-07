@@ -134,7 +134,7 @@ cd ..
 pytest --cov --cov-report=term-missing
 ```
 
-Verified on **2026-12-07** in a clean Python `3.12.9` virtual environment (`requirements-dev.txt`): **`78 passed, 1 warning`**, **`79%` statement coverage (`2,854 / 3,597` statements)**, **`0` `ruff` errors**, **`pip check` clean**, **`pip-audit -r requirements-lock.txt` clean (`0` CVEs)**, **`manage.py check` (`0` issues)**, **`manage.py check --deploy`** (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS warnings `W005, W021` when TLS/HSTS env flags are set), and **`makemigrations --check --dry-run`** (`No changes detected`). *(In minimal environments lacking `pytest-django`, [`RecommendationSystems/conftest.py`](RecommendationSystems/conftest.py) automatically bootstraps Django and an in-memory SQLite DB.)*
+Verified on **2026-12-07** in a clean Python `3.12.9` virtual environment (`requirements-dev.txt`): **`78 passed, 1 warning`**, **`79%` statement coverage (`2,852 / 3,597` statements)**, **`0` `ruff` errors**, **`pip check` clean**, **`pip-audit -r requirements-lock.txt` clean (`0` CVEs)**, **`manage.py check` (`0` issues)**, **`manage.py check --deploy`** (`4` default dev-HTTP warnings `W004, W008, W012, W016`; `2` optional HSTS warnings `W005, W021` when TLS/HSTS env flags are set), and **`makemigrations --check --dry-run`** (`No changes detected`). *(In minimal environments lacking `pytest-django`, [`RecommendationSystems/conftest.py`](RecommendationSystems/conftest.py) automatically bootstraps Django and an in-memory SQLite DB.)*
 
 For the stratified, validation-selected (`C = 100, λ = 0.50`) Gemini benchmark (`gemini_randomized_v2/`):
 
