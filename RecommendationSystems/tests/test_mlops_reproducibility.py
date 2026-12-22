@@ -216,3 +216,22 @@ def test_paired_cohorts_preserve_user_identity():
     result = paired_cohorts(rows, {2}, 42)
     assert result["new_to_training"]["M5_minus_M1"]["mean"] == -0.5
     assert result["returning"]["M5_minus_M4"]["paired_95ci"] == [1.0, 1.0]
+
+
+def test_mirror_must_match_official_files_before_install(tmp_path):
+    import ssl
+    import urllib.error
+    import zipfile
+    from scripts import setup_dataset
+
+    def simulate(url, dest):
+        if url == setup_dataset.ML100K_DOWNLOAD_URL:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError())
+        assert url == setup_dataset.MIRROR_URL
+        with zipfile.ZipFile(dest, "w") as archive:
+            archive.writestr(f"ml-100k-{setup_dataset.MIRROR_COMMIT}/u.data", b"changed")
+
+    with patch("urllib.request.urlretrieve", side_effect=simulate):
+        with unittest.TestCase().assertRaisesRegex(ValueError, "input checksum mismatch"):
+            setup_dataset.download_and_extract_ml100k(str(tmp_path))
+    assert not list(tmp_path.iterdir())

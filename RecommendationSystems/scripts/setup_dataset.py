@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import ssl
 import urllib.error
 import sys
@@ -33,6 +32,20 @@ ML100K_SHA256 = "50d2a982c66986937beb9ffb3aa76efe955bf3d5c6b761f4e3a7cd717c6a322
 REQUIRED_FILES = ("u.data", "u.item", "u.genre", "u.info", "u.user", "u.occupation")
 
 
+# Independent of ZIP packaging, each extracted file must match the official archive.
+MIRROR_COMMIT = "e49256c12c465d88e5ca5c49a97719035f8bcea1"
+MIRROR_URL = f"https://codeload.github.com/ChristianGWalsh/ml-100k/zip/{MIRROR_COMMIT}"
+OFFICIAL_INPUTS = {
+    "u.data": (1979173, "06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490"),
+    "u.item": (236344, "553841ebc7de3a0fd0d6b62a204ea30c1e651aacfb2814c7a6584ac52f2c5701"),
+    "u.genre": (202, "9757e0d3e6b298159a80dd48eaf938114690e911e39af97a76949ef1663610bb"),
+    "u.info": (36, "5b0a40b2e47a729ee6203063f6dcf8790c2e63f5a18663e6ee318a72c5f3c27b"),
+    "u.user": (22628, "f120e114da2e8cf314fd28f99417c94ae9ddf1cb6db8ce0e4b5995d40e90e62c"),
+    "u.occupation": (193, "cd5fbec9afe345d993a62fc7817df1a4a9079c4feb267b3118763b8fd942137d"),
+    "README": (6750, "4883b8cf340ed0059971b33f56ad3adc88a40792108ebca3d24aafc4c82e8b52"),
+}
+
+
 def is_dataset_present(dataset_dir: str) -> bool:
     """Return True if all required MovieLens 100K files exist in dataset_dir."""
     return all(os.path.isfile(os.path.join(dataset_dir, fname)) for fname in REQUIRED_FILES)
@@ -46,29 +59,32 @@ def download_and_extract_ml100k(target_dir: str, url: str = ML100K_DOWNLOAD_URL)
     os.makedirs(target_dir, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmpdir:
         archive_path = os.path.join(tmpdir, "ml-100k.zip")
+        prefix = "ml-100k"
         try:
             urllib.request.urlretrieve(url, archive_path)
         except urllib.error.URLError as exc:
-            # Some GroupLens servers omit an intermediate CA. Fetch the chain
-            # only for the pinned source, then verify it against trusted roots.
-            if (url != ML100K_DOWNLOAD_URL or not isinstance(exc.reason, ssl.SSLCertVerificationError)
-                    or exc.reason.verify_code not in (20, 21)):
+            if url != ML100K_DOWNLOAD_URL or not isinstance(exc.reason, ssl.SSLCertVerificationError):
                 raise
-            from aia_chaser import AiaChaser
+            # Keep HTTPS verification enabled. Never fall back on checksum failure.
+            print("GroupLens certificate unavailable. Checking pinned GitHub mirror.", file=sys.stderr)
+            prefix = f"ml-100k-{MIRROR_COMMIT}"
+            urllib.request.urlretrieve(MIRROR_URL, archive_path)
+        else:
+            with open(archive_path, "rb") as handle:
+                if hashlib.sha256(handle.read()).hexdigest() != ML100K_SHA256:
+                    raise ValueError("MovieLens archive checksum mismatch")
 
-            context = AiaChaser(allow_private_ip=False).make_ssl_context_for_url(url, verify=True)
-            if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
-                raise ValueError("Certificate verification required for MovieLens")
-            with urllib.request.urlopen(url, context=context, timeout=60) as response:
-                with open(archive_path, "wb") as dest:
-                    shutil.copyfileobj(response, dest)
-        with open(archive_path, "rb") as handle:
-            if hashlib.sha256(handle.read()).hexdigest() != ML100K_SHA256:
-                raise ValueError("MovieLens archive checksum mismatch")
+        verified = {}
         with zipfile.ZipFile(archive_path) as zf:
-            for name in (*REQUIRED_FILES, "README"):
-                with zf.open("ml-100k/" + name) as source, open(os.path.join(target_dir, name), "wb") as dest:
-                    shutil.copyfileobj(source, dest)
+            for name, (size, expected) in OFFICIAL_INPUTS.items():
+                with zf.open(prefix + "/" + name) as source:
+                    content = source.read(size + 1)
+                if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
+                    raise ValueError(f"MovieLens input checksum mismatch: {name}")
+                verified[name] = content
+        for name, content in verified.items():
+            with open(os.path.join(target_dir, name), "wb") as dest:
+                dest.write(content)
 
     return target_dir
 

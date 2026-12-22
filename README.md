@@ -62,7 +62,10 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 
 Download MovieLens locally with the setup command in section 9 before training or
 testing. The downloader verifies the GroupLens ZIP against a pinned SHA-256 and
-extracts only the required inputs and original README. Keep local datasets and
+extracts only the required inputs and original README. If the GroupLens TLS
+certificate fails verification, the script uses a pinned GitHub mirror over HTTPS.
+All seven files must match the sizes and SHA-256 hashes from the official ZIP
+before any are installed. An invalid archive checksum stops the download. Keep local datasets and
 Docker images containing them private. SVD and popularity loads now require matching
 checksums in a trusted model directory. The web service rebuilds invalid caches.
 
