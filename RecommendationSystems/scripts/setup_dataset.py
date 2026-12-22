@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
+import urllib.error
 import sys
 import tempfile
 import urllib.request
@@ -44,7 +46,22 @@ def download_and_extract_ml100k(target_dir: str, url: str = ML100K_DOWNLOAD_URL)
     os.makedirs(target_dir, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmpdir:
         archive_path = os.path.join(tmpdir, "ml-100k.zip")
-        urllib.request.urlretrieve(url, archive_path)
+        try:
+            urllib.request.urlretrieve(url, archive_path)
+        except urllib.error.URLError as exc:
+            # Some GroupLens servers omit an intermediate CA. Fetch the chain
+            # only for the pinned source, then verify it against trusted roots.
+            if (url != ML100K_DOWNLOAD_URL or not isinstance(exc.reason, ssl.SSLCertVerificationError)
+                    or exc.reason.verify_code not in (20, 21)):
+                raise
+            from aia_chaser import AiaChaser
+
+            context = AiaChaser(allow_private_ip=False).make_ssl_context_for_url(url, verify=True)
+            if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+                raise ValueError("Certificate verification required for MovieLens")
+            with urllib.request.urlopen(url, context=context, timeout=60) as response:
+                with open(archive_path, "wb") as dest:
+                    shutil.copyfileobj(response, dest)
         with open(archive_path, "rb") as handle:
             if hashlib.sha256(handle.read()).hexdigest() != ML100K_SHA256:
                 raise ValueError("MovieLens archive checksum mismatch")

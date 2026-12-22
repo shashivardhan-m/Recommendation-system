@@ -17,3 +17,6 @@ xhtml2pdf>=0.2.15,<1.0.0
 
 # Optional Gemini reranker SDK (not required for offline serving or CI)
 google-genai>=1.0.0,<4.0.0
+
+# Recover missing intermediate certificates for the GroupLens download
+aia-chaser==3.6.1
