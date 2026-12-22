@@ -86,8 +86,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-lock.txt pip-audit
 
+      # Temporary waiver for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, published 2026-12-22):
+      # affects transitive pillow <= 13.0.0 in PIL.ImageMath (unused by this codebase);
+      # no patched Pillow release (> 13.0.0) exists on PyPI yet. Remove once released.
       - name: Audit runtime dependencies for known vulnerabilities
-        run: pip-audit -r requirements-lock.txt
+        run: pip-audit -r requirements-lock.txt --ignore-vuln CVE-2026-137940
 
   secret-scan:
     runs-on: ubuntu-latest
