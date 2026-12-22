@@ -20,7 +20,11 @@ _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from recommendation.artifact_versioning import ARTIFACT_SCHEMA_VERSION, write_model_manifest
+from recommendation.artifact_versioning import (
+    ARTIFACT_SCHEMA_VERSION,
+    default_svd_hyperparameters,
+    write_model_manifest,
+)
 from recommendation.collaborative import save_svd_model, train_svd_model
 from recommendation.config import CONFIG, MODEL_SAVE_PATH
 from recommendation.data_loader import load_ml100k
@@ -74,6 +78,7 @@ def train_and_persist_models(
         pickle.dump(pop_model, handle, protocol=pickle.HIGHEST_PROTOCOL)
 
     hyperparameters = {
+        **default_svd_hyperparameters(),
         "svd_n_factors": n_factors,
         "svd_n_epochs": n_epochs,
         "svd_lr_all": lr_all,

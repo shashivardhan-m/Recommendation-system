@@ -73,15 +73,18 @@ def load_genre_names(path: Optional[str] = None) -> List[str]:
     return list(ML100K_GENRES)
 
 
-def load_item_details(path: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
+def load_item_details(
+    path: Optional[str] = None,
+    genre_names: Optional[Sequence[str]] = None,
+) -> Dict[int, Dict[str, Any]]:
     """Parse complete movie metadata from u.item.
 
     Fields per line:
     movie id | movie title | release date | video release date | IMDb URL | <19 binary genres>
     """
     item_path = resolve_ml100k_file("u.item", path)
-    genre_names = load_genre_names(item_path)
-    n_genres = len(genre_names)
+    resolved_genres = list(genre_names) if genre_names is not None else load_genre_names(item_path)
+    n_genres = len(resolved_genres)
     details: Dict[int, Dict[str, Any]] = {}
 
     if not os.path.isfile(item_path):
@@ -108,7 +111,7 @@ def load_item_details(path: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
             video_release_date = parts[3].strip()
             imdb_url = parts[4].strip()
             active_genres = [
-                genre_names[idx] for idx, val in enumerate(genre_bits) if val > 0.0
+                resolved_genres[idx] for idx, val in enumerate(genre_bits) if val > 0.0
             ]
 
             details[item_id] = {
@@ -133,7 +136,7 @@ def load_item_catalog(
     genre_names = load_genre_names(item_path)
     n_genres = len(genre_names)
 
-    details = load_item_details(item_path)
+    details = load_item_details(item_path, genre_names=genre_names)
     item_ids = sorted(details.keys())
     if not item_ids:
         return np.zeros((0, n_genres), dtype=np.float64), [], genre_names, {}
@@ -252,6 +255,51 @@ def build_user_profile(
     return profile / norm
 
 
+def score_user_profile(
+    profile: Optional[np.ndarray],
+    genre_matrix: Optional[np.ndarray],
+    item_ids: Optional[Sequence[int]],
+    excluded_items: Optional[Iterable[int]] = None,
+    candidate_items: Optional[Iterable[int]] = None,
+) -> List[Tuple[int, float]]:
+    """Score candidate items by cosine similarity to a normalized genre preference vector."""
+    if profile is None or genre_matrix is None or not item_ids:
+        return []
+
+    excluded_set: Set[int] = set()
+    if excluded_items is not None:
+        for raw_iid in excluded_items:
+            try:
+                excluded_set.add(int(raw_iid))
+            except (TypeError, ValueError):
+                continue
+
+    allowed_items: Optional[Set[int]] = None
+    if candidate_items is not None:
+        allowed_items = set()
+        for raw_iid in candidate_items:
+            try:
+                allowed_items.add(int(raw_iid))
+            except (TypeError, ValueError):
+                continue
+
+    sims = cosine_similarity(profile.reshape(1, -1), genre_matrix)[0]
+
+    scored: List[Tuple[int, float]] = []
+    seen: Set[int] = set()
+    for idx, score in enumerate(sims):
+        cand_id = int(item_ids[idx])
+        if cand_id in seen or cand_id in excluded_set:
+            continue
+        if allowed_items is not None and cand_id not in allowed_items:
+            continue
+        seen.add(cand_id)
+        scored.append((cand_id, float(score)))
+
+    scored.sort(key=lambda pair: (-pair[1], pair[0]))
+    return scored
+
+
 def get_user_content_recommendations(
     user_interactions: Iterable[Tuple[int, float]],
     genre_matrix: Optional[np.ndarray],
@@ -275,37 +323,14 @@ def get_user_content_recommendations(
     if profile is None:
         return []
 
-    rated_items: Set[int] = set()
-    if exclude_rated:
-        for raw_iid, _ in interactions:
-            try:
-                rated_items.add(int(raw_iid))
-            except (TypeError, ValueError):
-                continue
-
-    allowed_items: Optional[Set[int]] = None
-    if candidate_items is not None:
-        allowed_items = set()
-        for raw_iid in candidate_items:
-            try:
-                allowed_items.add(int(raw_iid))
-            except (TypeError, ValueError):
-                continue
-
-    sims = cosine_similarity(profile.reshape(1, -1), genre_matrix)[0]
-
-    scored: List[Tuple[int, float]] = []
-    seen: Set[int] = set()
-    for idx, score in enumerate(sims):
-        cand_id = int(item_ids[idx])
-        if cand_id in seen or cand_id in rated_items:
-            continue
-        if allowed_items is not None and cand_id not in allowed_items:
-            continue
-        seen.add(cand_id)
-        scored.append((cand_id, float(score)))
-
-    scored.sort(key=lambda pair: (-pair[1], pair[0]))
+    rated_items = [raw_iid for raw_iid, _ in interactions] if exclude_rated else None
+    scored = score_user_profile(
+        profile,
+        genre_matrix,
+        item_ids,
+        excluded_items=rated_items,
+        candidate_items=candidate_items,
+    )
     return scored[:n]
 
 

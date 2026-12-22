@@ -159,7 +159,6 @@ def get_top_n_predictions(
         and hasattr(svd, "bi")
     )
     if can_vectorize:
-        import numpy as np
         raw_to_inner_item = {
             int(ts.to_raw_iid(ii)): ii for ii in range(ts.n_items)
         }

@@ -11,6 +11,7 @@ Enforces strict train/validation/test isolation:
 """
 
 from collections import defaultdict
+import logging
 import random
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
@@ -33,9 +34,10 @@ from .evaluator import (
     reciprocal_rank_at_k,
 )
 from .hybrid import (
-    _normalize_score_dict,
     adaptive_hybrid_recommendations,
+    compute_adaptive_weights,
     hybrid_recommendations,
+    normalize_score_dict,
 )
 from .popularity import fit_popularity_baseline, get_popularity_recommendations
 from .statistics import bootstrap_mean_ci, run_paired_comparisons
@@ -69,13 +71,18 @@ def tune_hyperparameters_on_validation(
     sim_matrix,
     item_ids: Sequence[int],
     k: int = 10,
-    max_val_users: int = 100,
+    max_val_users: Optional[int] = 100,
     svd_grid: Optional[Sequence[Dict[str, Any]]] = None,
     alpha_grid: Sequence[float] = (0.0, 0.25, 0.5, 0.75, 1.0),
     positive_threshold: float = POSITIVE_RATING_THRESHOLD,
     random_state: int = SVD_RANDOM_STATE,
+    *,
+    candidate_pool_size: int = 20,
+    tune_mmr: bool = False,
+    mmr_grid: Sequence[float] = (0.3, 0.5, 0.7, 0.9),
+    logger: Optional[logging.Logger] = None,
 ) -> Dict[str, Any]:
-    """Tune SVD hyperparameters and hybrid alpha exclusively on validation data."""
+    """Tune SVD, hybrid alpha, and optional MMR lambda exclusively on validation data."""
     if svd_grid is None:
         svd_grid = (
             {"n_factors": 20, "n_epochs": 15, "reg_all": 0.02},
@@ -85,7 +92,10 @@ def tune_hyperparameters_on_validation(
 
     trainset = _df_to_trainset(train_df)
     val_targets = extract_relevant_targets(val_df, positive_threshold=positive_threshold)
-    eval_users = sorted(val_targets.keys())[:max_val_users]
+    sorted_val_users = sorted(val_targets.keys())
+    eval_users = (
+        sorted_val_users[:max_val_users] if max_val_users is not None else sorted_val_users
+    )
     eval_gt = {u: val_targets[u] for u in eval_users}
     all_items = set(int(i) for i in item_ids)
 
@@ -93,6 +103,7 @@ def tune_hyperparameters_on_validation(
     best_svd_model = None
     best_svd_score = (-1.0, -1.0)
     svd_history: List[Dict[str, Any]] = []
+    svd_trials: List[Dict[str, Any]] = []
 
     for cfg in svd_grid:
         svd, _ = train_svd_model(
@@ -107,15 +118,26 @@ def tune_hyperparameters_on_validation(
         metrics = evaluate_recommendations(eval_gt, recs, k=k, all_items=all_items)
         score = (metrics["ndcg_at_k"], metrics["precision_at_k"])
         svd_history.append({"params": dict(cfg), "val_metrics": metrics})
+        svd_trials.append(
+            {
+                "params": dict(cfg),
+                f"ndcg@{k}": metrics["ndcg_at_k"],
+                f"precision@{k}": metrics["precision_at_k"],
+            }
+        )
         if score > best_svd_score:
             best_svd_score = score
             best_svd_cfg = dict(cfg)
             best_svd_model = svd
 
+    if logger is not None:
+        logger.info("Validation SVD tuning best params: %s (NDCG@%d=%.4f)", best_svd_cfg, k, best_svd_score[0])
+
     pop_model = fit_popularity_baseline(trainset=trainset)
     best_alpha = 0.5
     best_hybrid_score = (-1.0, -1.0)
     alpha_history: List[Dict[str, Any]] = []
+    alpha_trials: List[Dict[str, Any]] = []
 
     for alpha in alpha_grid:
         recs = {
@@ -140,16 +162,92 @@ def tune_hyperparameters_on_validation(
         metrics = evaluate_recommendations(eval_gt, recs, k=k, all_items=all_items)
         score = (metrics["ndcg_at_k"], metrics["precision_at_k"])
         alpha_history.append({"alpha": float(alpha), "val_metrics": metrics})
+        alpha_trials.append(
+            {
+                "alpha": float(alpha),
+                f"ndcg@{k}": metrics["ndcg_at_k"],
+                f"precision@{k}": metrics["precision_at_k"],
+            }
+        )
         if score > best_hybrid_score:
             best_hybrid_score = score
             best_alpha = float(alpha)
 
+    if logger is not None:
+        logger.info("Validation Hybrid alpha=%s (NDCG@%d=%.4f)", best_alpha, k, best_hybrid_score[0])
+
+    if not tune_mmr:
+        return {
+            "best_svd_params": best_svd_cfg,
+            "best_alpha": best_alpha,
+            "svd_tuning_history": svd_history,
+            "alpha_tuning_history": alpha_history,
+            "n_val_users_evaluated": len(eval_users),
+        }
+
+    val_pools = {
+        u: hybrid_recommendations(
+            user_id=u,
+            svd=best_svd_model,
+            trainset=trainset,
+            genre_matrix=genre_matrix,
+            sim_matrix=sim_matrix,
+            item_ids=item_ids,
+            popularity_model=pop_model,
+            positive_threshold=positive_threshold,
+            alpha=best_alpha,
+            weighting="alpha",
+            n=candidate_pool_size,
+        )
+        for u in eval_users
+    }
+
+    best_lambda = 0.5
+    best_mmr_key = (-1.0, -1.0)
+    mmr_trials: List[Dict[str, Any]] = []
+    for lam in mmr_grid:
+        recs = {
+            u: [
+                iid
+                for iid, _ in mmr_rerank(
+                    val_pools[u],
+                    sim_matrix=sim_matrix,
+                    item_ids=item_ids,
+                    n=k,
+                    lambda_param=lam,
+                )
+            ]
+            for u in eval_users
+        }
+        m = evaluate_recommendations(
+            eval_gt, recs, k=k, all_items=all_items, sim_matrix=sim_matrix, item_ids=item_ids
+        )
+        mmr_trials.append(
+            {"mmr_lambda": float(lam), f"ndcg@{k}": m["ndcg_at_k"], f"ild@{k}": m["ild"]}
+        )
+        key = (m["ndcg_at_k"], m["ild"])
+        if key > best_mmr_key:
+            best_mmr_key = key
+            best_lambda = float(lam)
+
+    if logger is not None:
+        logger.info(
+            "Validation MMR lambda=%s (NDCG@%d=%.4f, ILD@%d=%.4f)",
+            best_lambda,
+            k,
+            best_mmr_key[0],
+            k,
+            best_mmr_key[1],
+        )
+
     return {
         "best_svd_params": best_svd_cfg,
-        "best_alpha": best_alpha,
-        "svd_tuning_history": svd_history,
-        "alpha_tuning_history": alpha_history,
-        "n_val_users_evaluated": len(eval_users),
+        "best_hybrid_alpha": best_alpha,
+        "best_mmr_lambda": best_lambda,
+        "n_val_users": len(eval_users),
+        "svd_trials": svd_trials,
+        "alpha_trials": alpha_trials,
+        "mmr_trials": mmr_trials,
     }
 
 
@@ -248,7 +346,6 @@ def tune_adaptive_cold_start_on_validation(
     bayes_map = bg_pop["bayesian_scores"]
 
     all_iids_list = [int(i) for i in item_ids]
-    iid_to_pos = {iid: idx for idx, iid in enumerate(all_iids_list)}
     reg_grid = (1.0, 5.0, 10.0, 25.0, 50.0)
 
     # Precompute normalized candidate pool vectors per (k_obs, u) on validation users
@@ -277,7 +374,7 @@ def tune_adaptive_cold_start_on_validation(
                     exclude_rated=False,
                     candidate_items=pool,
                 )
-                cb_dict = _normalize_score_dict({iid: float(sc) for iid, sc in cb_pairs})
+                cb_dict = normalize_score_dict({iid: float(sc) for iid, sc in cb_pairs})
                 cb_vec = np.asarray([cb_dict.get(iid, 0.0) for iid in pool], dtype=np.float64)
             else:
                 cb_vec = None
@@ -293,7 +390,7 @@ def tune_adaptive_cold_start_on_validation(
                         reg=reg_val,
                     )
                     if cf_raw:
-                        cf_norm = _normalize_score_dict(cf_raw)
+                        cf_norm = normalize_score_dict(cf_raw)
                         cf_vecs[reg_val] = np.asarray(
                             [cf_norm.get(iid, 0.0) for iid in pool], dtype=np.float64
                         )
@@ -326,15 +423,14 @@ def tune_adaptive_cold_start_on_validation(
             lvl_scores: List[float] = []
             for u in val_users:
                 entry = precomputed[int(k_obs)][u]
-                kt = entry["k_total"]
-                kp = entry["k_pos"]
-                w_cf = (w_cf_max * kt / (kt + tau_cf)) if (kt > 0 and w_cf_max > 0.0 and (kt + tau_cf) > 0.0) else (w_cf_max if (kt > 0 and w_cf_max > 0.0 and tau_cf == 0.0) else 0.0)
-                w_cb = (w_cb_max * kp / (kp + tau_cb)) if (kp > 0 and w_cb_max > 0.0 and (kp + tau_cb) > 0.0) else (w_cb_max if (kp > 0 and w_cb_max > 0.0 and tau_cb == 0.0) else 0.0)
-                if w_cf + w_cb > 1.0:
-                    sc = 1.0 / (w_cf + w_cb)
-                    w_cf *= sc
-                    w_cb *= sc
-                w_pop = max(0.0, 1.0 - w_cf - w_cb)
+                w_pop, w_cf, w_cb = compute_adaptive_weights(
+                    k_total=entry["k_total"],
+                    k_pos=entry["k_pos"],
+                    w_cf_max=w_cf_max,
+                    w_cb_max=w_cb_max,
+                    tau_cf=tau_cf,
+                    tau_cb=tau_cb,
+                )
 
                 cb_v = entry["cb_vec"]
                 cf_v = entry["cf_vecs"][reg_fold]
@@ -454,8 +550,6 @@ def tune_adaptive_cold_start_on_validation(
                                 "val_ndcg@10_by_k": by_k,
                             }
 
-    # Keep iid_to_pos referenced cleanly
-    _ = iid_to_pos
     return {
         "n_val_users": len(val_users),
         "k_levels": [int(x) for x in k_levels],

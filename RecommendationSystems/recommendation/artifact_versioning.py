@@ -10,11 +10,22 @@ import json
 import os
 from typing import Any, Dict, Optional
 
-from .config import MODEL_SAVE_PATH
+from .config import CONFIG, MODEL_SAVE_PATH
 from .data_loader import compute_dataset_fingerprints, compute_file_sha256
 from .logging_utils import collect_runtime_provenance
 
 ARTIFACT_SCHEMA_VERSION = "1.0.0"
+
+
+def default_svd_hyperparameters() -> Dict[str, Any]:
+    """Return the canonical SVD hyperparameter dictionary from runtime configuration."""
+    return {
+        "svd_n_factors": CONFIG["svd_n_factors"],
+        "svd_n_epochs": CONFIG["svd_n_epochs"],
+        "svd_lr_all": CONFIG["svd_lr_all"],
+        "svd_reg_all": CONFIG["svd_reg_all"],
+        "svd_random_state": CONFIG["svd_random_state"],
+    }
 
 
 def build_artifact_record(filepath: str, artifact_type: str) -> Dict[str, Any]:

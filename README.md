@@ -29,7 +29,7 @@ A reproducible recommender-systems research codebase and Django workbench evalua
 2. **Django Web Application** (`RecommendationSystems/users/`, `RecommendationSystems/admins/`): Separates authenticated web accounts from MovieLens benchmark IDs (`1..943`), enforces staff approval, PBKDF2 authentication, CSRF/rate-limiting, SHA-256 artifact checksum verification, PDF export (`xhtml2pdf`), and an interactive evaluation dashboard (`/research/`).
 
 Supporting documentation:
-[METHODOLOGY.md](METHODOLOGY.md) · [DATASET.md](DATASET.md) · [EXPERIMENT_RESULTS.md](EXPERIMENT_RESULTS.md) · [GEMINI_INTEGRATION.md](GEMINI_INTEGRATION.md) · [LIMITATIONS.md](LIMITATIONS.md) · [REPRODUCIBILITY.md](REPRODUCIBILITY.md) · [SECURITY.md](SECURITY.md) · [FINAL_VERIFICATION_REPORT.md](FINAL_VERIFICATION_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
+[docs/METHODOLOGY.md](docs/METHODOLOGY.md) · [docs/DATASET.md](docs/DATASET.md) · [EXPERIMENT_RESULTS.md](EXPERIMENT_RESULTS.md) · [docs/GEMINI_INTEGRATION.md](docs/GEMINI_INTEGRATION.md) · [docs/LIMITATIONS.md](docs/LIMITATIONS.md) · [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) · [SECURITY.md](SECURITY.md) · [FINAL_VERIFICATION_REPORT.md](FINAL_VERIFICATION_REPORT.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -50,7 +50,7 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 ## 3. Methodology & Algorithms
 
 * **M1: Popularity** ([`popularity.py`](RecommendationSystems/recommendation/popularity.py)): Bayesian damped training average over `train_df` (`damping = 10.0`).
-* **M2: SVD** ([`collaborative.py`](RecommendationSystems/recommendation/collaborative.py)): `surprise.SVD` (`n_factors = 50`, `n_epochs = 20`, `lr_all = 0.005`, `reg_all = 0.02`, `random_state = 42` for per-user split; `(20, 15, 0.02)` selected on validation for `global_temporal`), $\hat{r}_{ui} = \text{clip}(\mu + b_u + b_i + \mathbf{q}_i^\top \mathbf{p}_u, 1, 5)$. Online web-user scoring uses ridge fold-in `score_svd_fold_in` (`reg = 0.5`) via [`_score_svd_fold_in`](RecommendationSystems/users/services.py#L290-L303) and [`score_svd_fold_in`](RecommendationSystems/recommendation/collaborative.py#L211).
+* **M2: SVD** ([`collaborative.py`](RecommendationSystems/recommendation/collaborative.py)): `surprise.SVD` (`n_factors = 50`, `n_epochs = 20`, `lr_all = 0.005`, `reg_all = 0.02`, `random_state = 42` for per-user split; `(20, 15, 0.02)` selected on validation for `global_temporal`), $\hat{r}_{ui} = \text{clip}(\mu + b_u + b_i + \mathbf{q}_i^\top \mathbf{p}_u, 1, 5)$. Online web-user scoring uses ridge fold-in `score_svd_fold_in` (`reg = 0.5`) via [`_score_svd_fold_in`](RecommendationSystems/users/services.py) and [`score_svd_fold_in`](RecommendationSystems/recommendation/collaborative.py).
 * **M3: Content-Based** ([`content_based.py`](RecommendationSystems/recommendation/content_based.py)): 19-D binary multi-hot genre vector $\mathbf{g}_i \in \{0,1\}^{19}$; L2-normalized user profile from positive `train_df` ratings ($r_{ui} \ge 4.0$) scored by cosine similarity.
 * **M4: Hybrid** ([`hybrid.py`](RecommendationSystems/recommendation/hybrid.py)): Per-user min-max normalization over unseen candidates $\mathcal{C}_u$ with validation-tuned fusion weight $\alpha = 0.75$: $s_{\text{hybrid}} = \alpha \hat{s}_{\text{collab}} + (1 - \alpha)\hat{s}_{\text{content}}$, deterministic fallback to `M1`.
 * **M5: Hybrid + MMR** ([`diversity.py`](RecommendationSystems/recommendation/diversity.py)): Greedy Maximal Marginal Relevance over `M4`'s top-$C$ pool maximizing $\lambda \cdot \text{rel}(i) - (1 - \lambda)\max_{j \in S}\text{cos\_sim}(\mathbf{g}_i, \mathbf{g}_j)$ (`C=20, λ=0.30` in Original/`gemini_100`; validation-frozen `C=100, λ=0.50` in `per_user_v2`/`gemini_randomized_v2`; `C=50, λ=0.70` in `global_temporal`).
@@ -63,7 +63,7 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 * **MovieLens 100K (`RecommendationSystems/ml-100k/`):** `100,000` explicit ratings (`1–5`) across `943` users (`20–737` ratings, median `65.0`) and `1,682` movies (`19` genre flags), `0` nulls/duplicates, timestamps `1997-09-20` to `1998-04-22` UTC. Positive threshold: `rating >= 4` (`55,375` positive ratings, `55.38%`).
 * **Per-User Split (`70/15/15`):** Ordered per user by `(timestamp, item_id)` (`train=70,042`, `val=14,979`, `test=14,979`, `0` `(user_id, item_id)` overlap). Ranks $\mathcal{I} \setminus (\text{Train}_u \cup \text{Val}_u)$. Out of `943` users, **`887`** have $\ge 1$ positive test rating (`56` zero-relevant users excluded consistently).
 * **Global Temporal Split (`70/15/15`):** Partitioned strictly by wall-clock timestamp (`train <= 1998-02-09`, `test >= 1998-03-27`), removing cross-user future overlap (`N = 212` eligible test users; `155 / 212` = `73.1%` cold users).
-* **Metrics & Leakage Guards:** Ranks evaluate `Precision@5/10`, `Recall@5/10`, `NDCG@5/10`, `Hit Rate@5/10`, `MAP@10`, `MRR@10`, `ILD@10`, `Catalog Coverage@10`, `Novelty@10`, `Popularity Bias@10` (`ARP`), `Candidate Recall@C`, plus explicit `RMSE`/`MAE` on `M2` (`evaluator.py`, `_dedupe_ordered`). `build_safe_user_prompt_context` and `evaluate_controlled_cold_start` in [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py#L588-L632) assert zero held-out items enter `SVD`, popularity counts, content profiles, or LLM prompts.
+* **Metrics & Leakage Guards:** Ranks evaluate `Precision@5/10`, `Recall@5/10`, `NDCG@5/10`, `Hit Rate@5/10`, `MAP@10`, `MRR@10`, `ILD@10`, `Catalog Coverage@10`, `Novelty@10`, `Popularity Bias@10` (`ARP`), `Candidate Recall@C`, plus explicit `RMSE`/`MAE` on `M2` (`evaluator.py`, `_dedupe_ordered`). `build_safe_user_prompt_context` and `evaluate_controlled_cold_start` in [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py) assert zero held-out items enter `SVD`, popularity counts, content profiles, or LLM prompts.
 
 ---
 
@@ -168,7 +168,7 @@ cd RecommendationSystems
 python experiments/run_benchmark.py --seed 42 --num-users 10 --methods M1,M2,M3,M4,M5 --cold-start-users 10 --output-dir /tmp/repro_smoke_bench
 ```
 
-See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for locked installs (`requirements-lock.txt`), Docker + Gunicorn deployment, and full CLI flags.
+See [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) for locked installs (`requirements-lock.txt`), Docker + Gunicorn deployment, and full CLI flags.
 
 ---
 
@@ -176,7 +176,7 @@ See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for locked installs (`requirements-
 
 Executed **2026-12-07** in an isolated Python `3.12.9` virtual environment (`requirements-dev.txt`) offline without `GOOGLE_API_KEY`:
 - **`pytest --cov`**: **`78 passed, 1 warning`** (`0` failed, `0` skipped), **`79%` statement coverage (`2,852 / 3,597` statements)**.
-- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q RecommendationSystems experiments`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, `manage.py migrate`, and non-root Gunicorn `Dockerfile` build/E2E test (`200 / 403 / fallback`) all passed locally.
+- **Static, Dependency, Migration & Container Checks**: `python -m compileall -q RecommendationSystems`, `ruff check .` (`0` errors), `pip check`, `pip-audit -r requirements-lock.txt` (`0` known vulnerabilities across `Django==6.0.11`, `python-dotenv==1.2.4`, `gunicorn==25.3.0`), `manage.py check` (`0` issues), `manage.py check --deploy` (`4` default non-TLS dev warnings `W004, W008, W012, W016`), `manage.py makemigrations --check --dry-run`, `manage.py migrate`, and non-root Gunicorn `Dockerfile` build/E2E test (`200 / 403 / fallback`) all passed locally.
 - **GitHub Actions CI Status:** Remote workflow runs [`47795254898`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47795254898) (`1ff3da5`), [`47802504798`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47802504798) (`873e8cb`), and [`47804637901`](https://github.com/shashivardhan-m/Recommendation-system/actions/runs/47804637901) (`735361f` on rewritten secret-free history) **passed all 4 jobs (`4/4` green)**: `dependency-vulnerability-scan`, `secret-scan`, `quality-and-tests (3.12)`, and `quality-and-tests (3.13)`.
 - **Security & Historical Credential Resolution:** Pre-remediation `AIza...` literals (`91770f8` / `df0d688`) were scrubbed from Git history via `git-filter-repo` (`0` exposed key literals remain in `git rev-list --all`) and confirmed deleted by the repository owner on `2026-12-07` ([SECURITY.md](SECURITY.md), [`FINAL_VERIFICATION_REPORT.md`](FINAL_VERIFICATION_REPORT.md)).
 
@@ -188,7 +188,7 @@ Executed **2026-12-07** in an isolated Python `3.12.9` virtual environment (`req
 2. **Gemini Hallucination & API Reliability at `C = 100`:** In `gemini_randomized_v2/`, increasing candidate pool size from `20` to `100` raised LLM fallback rate from `14.0%` (`429`) to `28.0%` (`14` transient `503` errors + `14` out-of-pool/missing-ID validation rejections) and increased latency to `12.1 s/user`.
 3. **Production Deployment Caveats:** Multi-worker Gunicorn rate limiting requires switching `LocMemCache` to Redis, plus configuring TLS/HSTS environment flags and an external persistent DB.
 
-**Future Directions:** Test pairwise/listwise prompt compression or embedding side-information to curb `C = 100` ID hallucinations; evaluate textual synopses on MovieLens 1M / Amazon Reviews; combine adaptive cold-start weighting with post-hoc MMR. See [LIMITATIONS.md](LIMITATIONS.md).
+**Future Directions:** Test pairwise/listwise prompt compression or embedding side-information to curb `C = 100` ID hallucinations; evaluate textual synopses on MovieLens 1M / Amazon Reviews; combine adaptive cold-start weighting with post-hoc MMR. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ---
 

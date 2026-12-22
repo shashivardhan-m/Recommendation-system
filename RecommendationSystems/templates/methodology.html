@@ -90,8 +90,14 @@
             <p style="font-size:0.86rem; color:var(--ink-muted);">MovieLens 100K includes only title, release date, and 19 binary genres—no plot synopses, directors, or cast embeddings. Consequently, standalone Content-Based filtering (M3) underperforms collaborative and hybrid methods.</p>
         </div>
         <div>
-            <h3 style="font-size:1rem; margin-bottom:0.35rem;">Pending Live LLM Benchmark</h3>
-            <p style="font-size:0.86rem; color:var(--ink-muted);">Offline M6 (Gemini Reranking) evaluation requires a valid funded <span class="mono">GOOGLE_API_KEY</span>. Until executed, M6 status stays <em>Experiment pending</em> on the research dashboard.</p>
+            <h3 style="font-size:1rem; margin-bottom:0.35rem;">Gemini LLM Cost &amp; Pool Bounds</h3>
+            <p style="font-size:0.86rem; color:var(--ink-muted);">
+                {% if research.gemini_pending %}
+                    Offline runs without a <span class="mono">GOOGLE_API_KEY</span> leave M6 marked <em>Experiment pending</em>; select a Gemini run on the evaluation dashboard to inspect live M6 telemetry.
+                {% else %}
+                    Live M6 reranking runs are budget-capped (100-user cohorts) and show higher latency and fallback rates when scaling to larger candidate pools.
+                {% endif %}
+            </p>
         </div>
         <div>
             <h3 style="font-size:1rem; margin-bottom:0.35rem;">Single Historical Dataset</h3>

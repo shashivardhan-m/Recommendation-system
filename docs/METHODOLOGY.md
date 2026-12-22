@@ -1,6 +1,6 @@
 # Research Methodology: Evaluating LLM-Augmented Hybrid Recommendation Systems for Accuracy, Diversity and Cold-Start Performance
 
-This document specifies the reproducible experimental protocol implemented in [`run_benchmark.py`](RecommendationSystems/experiments/run_benchmark.py) and the [`recommendation`](RecommendationSystems/recommendation/__init__.py) package.
+This document specifies the reproducible experimental protocol implemented in [`run_benchmark.py`](../RecommendationSystems/experiments/run_benchmark.py) and the [`recommendation`](../RecommendationSystems/recommendation/__init__.py) package.
 
 ---
 
@@ -77,7 +77,7 @@ All hyperparameters were tuned exclusively on `val_df` (`898` validation users w
 
 ## 6. Mathematical Metric Definitions
 
-Implemented in [`evaluator.py`](RecommendationSystems/recommendation/evaluator.py) and [`diversity.py`](RecommendationSystems/recommendation/diversity.py) with order preservation and deduplication:
+Implemented in [`evaluator.py`](../RecommendationSystems/recommendation/evaluator.py) and [`diversity.py`](../RecommendationSystems/recommendation/diversity.py) with order preservation and deduplication:
 
 - **Precision@K:** $\frac{|\text{Rec}_{1:K}(u) \cap \text{Rel}(u)|}{K}$ ($K \in \{5, 10\}$)
 - **Recall@K:** $\frac{|\text{Rec}_{1:K}(u) \cap \text{Rel}(u)|}{|\text{Rel}(u)|}$ ($K \in \{5, 10\}$)
@@ -96,7 +96,7 @@ Implemented in [`evaluator.py`](RecommendationSystems/recommendation/evaluator.p
 
 ## 7. Statistical Testing Protocol
 
-Implemented in [`statistics.py`](RecommendationSystems/recommendation/statistics.py):
+Implemented in [`statistics.py`](../RecommendationSystems/recommendation/statistics.py):
 - **Confidence Intervals:** Paired user-level bootstrap percentile 95% CIs (`n_bootstrap = 2000`, `seed = 42`).
 - **Hypothesis Tests:** Two-sided paired *t*-test and non-parametric Wilcoxon signed-rank test (`zero_method="wilcox"`) on per-user paired differences $\Delta_u = M_B(u) - M_A(u)$.
 - **Effect Size:** Paired Cohen's $d_z = \bar{\Delta} / s_{\Delta}$.
@@ -122,6 +122,6 @@ For `k_obs ∈ {0, 1, 3, 5}`:
 ## 9. Stratified User Sampling, Quota-Aware Scheduling & Cost Accounting (`gemini_randomized_v2`)
 
 To remediate two methodological weaknesses identified in `gemini_100` (which took `eligible_users[:100]` (`user_id` `1..104`, yielding an inflated `M4` baseline `NDCG@10 = 0.0775` vs. `0.0486` on remaining `787` users) and ran at `C = 20` rather than the validation-frozen `C = 100`):
-1. **History-Length Stratified Sampling (`sample_stratified_users`):** Eligible test users (`N = 887`) are sorted strictly by `(observed_train_history_length, user_id)` using `train_df` counts only (zero validation/test leakage), partitioned into `4` quantile quartiles (`222, 222, 222, 221` users across `14..25`, `25..49`, `49..106`, and `106..515` training ratings), and allocated `25` sampled users per quartile (`N = 100`, `seed = 42`, Hamilton proportional apportionment). Sample mean (`74.71`) and median (`48.5`) closely match the population (`77.08` / `49.0`), yielding `M4 NDCG@10 = 0.0524` vs. full-cohort `0.0519`. Complete user IDs and strata diagnostics are saved in [`sampling_procedure.json`](RecommendationSystems/experiments/results/gemini_randomized_v2/sampling_procedure.json).
+1. **History-Length Stratified Sampling (`sample_stratified_users`):** Eligible test users (`N = 887`) are sorted strictly by `(observed_train_history_length, user_id)` using `train_df` counts only (zero validation/test leakage), partitioned into `4` quantile quartiles (`222, 222, 222, 221` users across `14..25`, `25..49`, `49..106`, and `106..515` training ratings), and allocated `25` sampled users per quartile (`N = 100`, `seed = 42`, Hamilton proportional apportionment). Sample mean (`74.71`) and median (`48.5`) closely match the population (`77.08` / `49.0`), yielding `M4 NDCG@10 = 0.0524` vs. full-cohort `0.0519`. Complete user IDs and strata diagnostics are saved in [`sampling_procedure.json`](../RecommendationSystems/experiments/results/gemini_randomized_v2/sampling_procedure.json).
 2. **Quota-Aware Scheduling & Adaptive Output Tokens:** `QuotaAwareScheduler` enforces sliding 60-second `RPM` (`12`) and `TPM` (`200,000`) ceilings, extracts server `retryDelay` hints on HTTP `429` responses up to bounded `--gemini-max-retries 3`, and adaptively scales `max_output_tokens` (`min(4096, 18 * C + 256) = 2056` for `C = 100`) so `100`-item JSON permutations cannot truncate.
-3. **Model-Specific Pricing & Estimated vs. Billed Cost Separation:** [`config.py`](RecommendationSystems/recommendation/config.py) maps verified Google AI Studio rates ([`ai.google.dev/gemini-api/docs/pricing`](https://ai.google.dev/gemini-api/docs/pricing), verified `2026-12-07`: `gemini-3.5-flash-lite` `$0.30 / 1M` input, `$2.50 / 1M` output incl. thinking tokens). Telemetry records both `requested_model` and SDK `actual_model` (`model_version`), checks pre-dispatch projected cost against `--max-api-cost`, and distinguishes **`paid_tier_equivalent_cost_usd`** (`estimated_cost_usd`) from **`actual_billed_cost_usd`** (`$0.00` under Free Tier, or `null` unverified against Cloud Billing on Paid Tier).
+3. **Model-Specific Pricing & Estimated vs. Billed Cost Separation:** [`config.py`](../RecommendationSystems/recommendation/config.py) maps verified Google AI Studio rates ([`ai.google.dev/gemini-api/docs/pricing`](https://ai.google.dev/gemini-api/docs/pricing), verified `2026-12-07`: `gemini-3.5-flash-lite` `$0.30 / 1M` input, `$2.50 / 1M` output incl. thinking tokens). Telemetry records both `requested_model` and SDK `actual_model` (`model_version`), checks pre-dispatch projected cost against `--max-api-cost`, and distinguishes **`paid_tier_equivalent_cost_usd`** (`estimated_cost_usd`) from **`actual_billed_cost_usd`** (`$0.00` under Free Tier, or `null` unverified against Cloud Billing on Paid Tier).

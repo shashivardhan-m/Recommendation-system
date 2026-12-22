@@ -108,7 +108,7 @@
     }
   },
   "configuration": {
-    "dataset_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/ml-100k",
+    "dataset_path": "RecommendationSystems/ml-100k",
     "dataset_name": "MovieLens 100K",
     "dataset_source": "https://grouplens.org/datasets/movielens/100k/",
     "dataset_license": "GroupLens Research License (University of Minnesota; research use only, no redistribution or commercial use without permission)",
@@ -134,20 +134,20 @@
       5
     ],
     "mmr_lambda": 0.5,
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash-lite",
     "gemini_enabled": false,
-    "gemini_timeout_seconds": 15.0,
-    "gemini_max_retries": 2,
-    "gemini_retry_backoff_seconds": 1.0,
+    "gemini_timeout_seconds": 20.0,
+    "gemini_max_retries": 3,
+    "gemini_retry_backoff_seconds": 2.0,
     "gemini_temperature": 0.2,
     "gemini_max_output_tokens": 512,
-    "gemini_input_cost_per_1m": 0.15,
-    "gemini_output_cost_per_1m": 0.6,
-    "gemini_cache_dir": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models/gemini_cache",
+    "gemini_input_cost_per_1m": 0.3,
+    "gemini_output_cost_per_1m": 2.5,
+    "gemini_cache_dir": "RecommendationSystems/models/gemini_cache",
     "top_n": 10,
     "cold_start_threshold": 3,
     "eval_k": 10,
-    "model_save_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models",
-    "split_metadata_path": "/Users/shashivardhanreddymallepally/Downloads/Recommendation-system-main/RecommendationSystems/models/ml100k_split_metadata.json"
+    "model_save_path": "RecommendationSystems/models",
+    "split_metadata_path": "RecommendationSystems/models/ml100k_split_metadata.json"
   }
 }

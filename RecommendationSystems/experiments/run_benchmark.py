@@ -13,23 +13,14 @@ Compares six recommendation methods on MovieLens 100K (70/15/15 chronological sp
 
 import argparse
 from collections import defaultdict
-import csv
 import json
 import logging
 import os
 import random
 import sys
-import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-# Ensure writable Matplotlib cache directory before importing matplotlib
-if "MPLCONFIGDIR" not in os.environ:
-    os.environ["MPLCONFIGDIR"] = os.path.join(tempfile.gettempdir(), "mpl_recsys_cache")
-
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -44,12 +35,20 @@ try:
 except ImportError:
     pass
 
+from experiments.reporting import (
+    METHOD_LABELS,
+    collect_per_user_metrics,
+    generate_charts,
+    summarize_method,
+    write_csv,
+)
 from recommendation.benchmark_pipeline import (
     _df_to_trainset,
     evaluate_controlled_cold_start,
     extract_relevant_targets,
     sample_stratified_users,
     tune_adaptive_cold_start_on_validation,
+    tune_hyperparameters_on_validation,
 )
 from recommendation.collaborative import get_top_n_predictions, predict_rating, train_svd_model
 from recommendation.config import (
@@ -70,20 +69,11 @@ from recommendation.data_loader import (
     compute_dataset_fingerprints,
     load_ml100k,
 )
-from recommendation.logging_utils import collect_runtime_provenance, configure_structured_logger
-from recommendation.diversity import intra_list_diversity, mmr_rerank
+from recommendation.diversity import mmr_rerank
 from recommendation.evaluator import (
-    average_precision_at_k,
-    catalog_coverage,
     evaluate_recommendations,
-    hit_rate_at_k,
     mae_score,
-    ndcg_at_k,
-    novelty_at_k,
-    popularity_bias_at_k,
-    precision_at_k,
     recall_at_k,
-    reciprocal_rank_at_k,
     rmse_score,
 )
 from recommendation.gemini_reranker import (
@@ -99,17 +89,9 @@ from recommendation.gemini_reranker import (
     rerank_candidates,
 )
 from recommendation.hybrid import hybrid_recommendations
+from recommendation.logging_utils import collect_runtime_provenance, configure_structured_logger
 from recommendation.popularity import fit_popularity_baseline, get_popularity_recommendations
-from recommendation.statistics import bootstrap_mean_ci, run_paired_comparisons
-
-METHOD_LABELS = {
-    "M1": "M1: Popularity",
-    "M2": "M2: SVD",
-    "M3": "M3: Content-Based",
-    "M4": "M4: Hybrid",
-    "M5": "M5: Hybrid+MMR",
-    "M6": "M6: Hybrid+Gemini",
-}
+from recommendation.statistics import run_paired_comparisons
 
 
 def _configure_logger(log_path: str) -> logging.Logger:
@@ -119,151 +101,6 @@ def _configure_logger(log_path: str) -> logging.Logger:
         log_file=log_path,
         json_format=False,
     )
-
-
-def _tune_on_validation(
-    train_df,
-    val_df,
-    genre_matrix,
-    sim_matrix,
-    item_ids: Sequence[int],
-    candidate_pool_size: int,
-    seed: int,
-    logger: logging.Logger,
-) -> Dict[str, Any]:
-    """Tune SVD, hybrid alpha, and MMR lambda strictly on validation data."""
-    trainset = _df_to_trainset(train_df)
-    val_targets = extract_relevant_targets(val_df, POSITIVE_RATING_THRESHOLD)
-    val_users = sorted(val_targets.keys())
-    val_gt = {u: val_targets[u] for u in val_users}
-    all_items = set(int(i) for i in item_ids)
-
-    svd_grid = (
-        {"n_factors": 20, "n_epochs": 15, "reg_all": 0.02},
-        {"n_factors": 50, "n_epochs": 20, "reg_all": 0.02},
-        {"n_factors": 50, "n_epochs": 20, "reg_all": 0.05},
-    )
-    best_svd_cfg = None
-    best_svd = None
-    best_svd_key = (-1.0, -1.0)
-    svd_trials = []
-
-    for cfg in svd_grid:
-        svd, _ = train_svd_model(
-            trainset=trainset,
-            n_factors=cfg["n_factors"],
-            n_epochs=cfg["n_epochs"],
-            reg_all=cfg["reg_all"],
-            random_state=seed,
-        )
-        preds = get_top_n_predictions(svd, trainset, n=10, user_ids=val_users)
-        recs = {u: [iid for iid, _ in preds[u]] for u in val_users}
-        m = evaluate_recommendations(val_gt, recs, k=10, all_items=all_items)
-        svd_trials.append({"params": dict(cfg), "ndcg@10": m["ndcg_at_k"], "precision@10": m["precision_at_k"]})
-        key = (m["ndcg_at_k"], m["precision_at_k"])
-        if key > best_svd_key:
-            best_svd_key = key
-            best_svd_cfg = dict(cfg)
-            best_svd = svd
-
-    logger.info("Validation SVD tuning best params: %s (NDCG@10=%.4f)", best_svd_cfg, best_svd_key[0])
-
-    pop_model = fit_popularity_baseline(trainset=trainset)
-    alpha_grid = (0.0, 0.25, 0.5, 0.75, 1.0)
-    best_alpha = 0.5
-    best_alpha_key = (-1.0, -1.0)
-    alpha_trials = []
-
-    for alpha in alpha_grid:
-        recs = {
-            u: [
-                iid
-                for iid, _ in hybrid_recommendations(
-                    user_id=u,
-                    svd=best_svd,
-                    trainset=trainset,
-                    genre_matrix=genre_matrix,
-                    sim_matrix=sim_matrix,
-                    item_ids=item_ids,
-                    popularity_model=pop_model,
-                    positive_threshold=POSITIVE_RATING_THRESHOLD,
-                    alpha=alpha,
-                    weighting="alpha",
-                    n=10,
-                )
-            ]
-            for u in val_users
-        }
-        m = evaluate_recommendations(val_gt, recs, k=10, all_items=all_items)
-        alpha_trials.append({"alpha": alpha, "ndcg@10": m["ndcg_at_k"], "precision@10": m["precision_at_k"]})
-        key = (m["ndcg_at_k"], m["precision_at_k"])
-        if key > best_alpha_key:
-            best_alpha_key = key
-            best_alpha = float(alpha)
-
-    logger.info("Validation Hybrid alpha=%s (NDCG@10=%.4f)", best_alpha, best_alpha_key[0])
-
-    # Precompute M4 validation pools and tune MMR lambda on identical validation pools
-    val_pools = {
-        u: hybrid_recommendations(
-            user_id=u,
-            svd=best_svd,
-            trainset=trainset,
-            genre_matrix=genre_matrix,
-            sim_matrix=sim_matrix,
-            item_ids=item_ids,
-            popularity_model=pop_model,
-            positive_threshold=POSITIVE_RATING_THRESHOLD,
-            alpha=best_alpha,
-            weighting="alpha",
-            n=candidate_pool_size,
-        )
-        for u in val_users
-    }
-
-    mmr_grid = (0.3, 0.5, 0.7, 0.9)
-    best_lambda = 0.5
-    best_mmr_key = (-1.0, -1.0)
-    mmr_trials = []
-    for lam in mmr_grid:
-        recs = {
-            u: [
-                iid
-                for iid, _ in mmr_rerank(
-                    val_pools[u],
-                    sim_matrix=sim_matrix,
-                    item_ids=item_ids,
-                    n=10,
-                    lambda_param=lam,
-                )
-            ]
-            for u in val_users
-        }
-        m = evaluate_recommendations(
-            val_gt, recs, k=10, all_items=all_items, sim_matrix=sim_matrix, item_ids=item_ids
-        )
-        mmr_trials.append({"mmr_lambda": lam, "ndcg@10": m["ndcg_at_k"], "ild@10": m["ild"]})
-        key = (m["ndcg_at_k"], m["ild"])
-        if key > best_mmr_key:
-            best_mmr_key = key
-            best_lambda = float(lam)
-
-    logger.info(
-        "Validation MMR lambda=%s (NDCG@10=%.4f, ILD@10=%.4f)",
-        best_lambda,
-        best_mmr_key[0],
-        best_mmr_key[1],
-    )
-
-    return {
-        "best_svd_params": best_svd_cfg,
-        "best_hybrid_alpha": best_alpha,
-        "best_mmr_lambda": best_lambda,
-        "n_val_users": len(val_users),
-        "svd_trials": svd_trials,
-        "alpha_trials": alpha_trials,
-        "mmr_trials": mmr_trials,
-    }
 
 
 def _run_validation_pool_sensitivity(
@@ -504,208 +341,6 @@ def _run_validation_pool_sensitivity(
     }
 
 
-def _collect_per_user_metrics(
-    method_name: str,
-    eval_users: Sequence[int],
-    eval_gt: Dict[int, Set[int]],
-    recs_map: Dict[int, List[int]],
-    latencies: Dict[int, float],
-    k_values: Sequence[int],
-    sim_matrix,
-    item_ids: Sequence[int],
-    item_counts: Dict[int, int],
-    total_train_interactions: int,
-    catalog_size: int,
-) -> Dict[int, Dict[str, float]]:
-    """Compute per-user metrics across requested cutoffs."""
-    per_user: Dict[int, Dict[str, float]] = {}
-    for uid in eval_users:
-        rel = eval_gt[uid]
-        ranked = recs_map.get(uid, [])
-        row: Dict[str, float] = {"latency_sec": latencies.get(uid, 0.0)}
-        for k in k_values:
-            row[f"precision@{k}"] = precision_at_k(rel, ranked, k)
-            row[f"recall@{k}"] = recall_at_k(rel, ranked, k)
-            row[f"ndcg@{k}"] = ndcg_at_k(rel, ranked, k)
-            row[f"hit_rate@{k}"] = hit_rate_at_k(rel, ranked, k)
-        k_main = 10 if 10 in k_values else max(k_values)
-        row[f"map@{k_main}"] = average_precision_at_k(rel, ranked, k_main)
-        row[f"mrr@{k_main}"] = reciprocal_rank_at_k(rel, ranked, k_main)
-        row[f"ild@{k_main}"] = intra_list_diversity(ranked[:k_main], sim_matrix, item_ids)
-        row[f"novelty@{k_main}"] = novelty_at_k(
-            ranked, item_counts, total_train_interactions, catalog_size, k=k_main
-        )
-        row[f"popularity_bias@{k_main}"] = popularity_bias_at_k(ranked, item_counts, k=k_main)
-        per_user[uid] = row
-    return per_user
-
-
-def _summarize_method(
-    method_code: str,
-    eval_users: Sequence[int],
-    recs_map: Dict[int, List[int]],
-    per_user: Dict[int, Dict[str, float]],
-    k_values: Sequence[int],
-    all_items: Set[int],
-    seed: int,
-    rating_metrics: Optional[Tuple[float, float]] = None,
-    candidate_recall: Optional[float] = None,
-) -> Tuple[Dict[str, Any], Dict[str, Dict[str, float]]]:
-    """Aggregate summary stats and 95% bootstrap CIs for a method."""
-    k_main = 10 if 10 in k_values else max(k_values)
-    lat_arr = np.array([per_user[u]["latency_sec"] * 1000.0 for u in eval_users], dtype=np.float64)
-
-    all_rec_items: List[int] = []
-    for u in eval_users:
-        all_rec_items.extend(recs_map.get(u, [])[:k_main])
-
-    summary: Dict[str, Any] = {
-        "method_code": method_code,
-        "method_name": METHOD_LABELS.get(method_code, method_code),
-        "n_users": len(eval_users),
-    }
-
-    metric_names = []
-    for k in k_values:
-        metric_names.extend([f"precision@{k}", f"recall@{k}", f"ndcg@{k}", f"hit_rate@{k}"])
-    metric_names.extend([f"map@{k_main}", f"mrr@{k_main}", f"ild@{k_main}", f"novelty@{k_main}", f"popularity_bias@{k_main}"])
-
-    cis: Dict[str, Dict[str, float]] = {}
-    for m in metric_names:
-        vals = [per_user[u][m] for u in eval_users]
-        ci = bootstrap_mean_ci(vals, n_bootstrap=2000, seed=seed)
-        summary[m] = ci["mean"]
-        cis[m] = ci
-
-    summary[f"catalog_coverage@{k_main}_pct"] = catalog_coverage(all_rec_items, all_items)
-    summary["rmse"] = rating_metrics[0] if rating_metrics else None
-    summary["mae"] = rating_metrics[1] if rating_metrics else None
-    summary["candidate_recall"] = candidate_recall
-    summary["latency_mean_ms"] = float(np.mean(lat_arr)) if lat_arr.size else 0.0
-    summary["latency_median_ms"] = float(np.median(lat_arr)) if lat_arr.size else 0.0
-    summary["latency_p95_ms"] = float(np.percentile(lat_arr, 95)) if lat_arr.size else 0.0
-
-    return summary, cis
-
-
-def _generate_charts(
-    charts_dir: str,
-    summary_rows: List[Dict[str, Any]],
-    ci_map: Dict[str, Dict[str, Dict[str, float]]],
-    cold_start_rows: List[Dict[str, Any]],
-) -> List[str]:
-    """Generate reproducible publication-ready PNG charts."""
-    os.makedirs(charts_dir, exist_ok=True)
-    generated: List[str] = []
-
-    methods = [r["method_code"] for r in summary_rows]
-    labels = [r["method_name"] for r in summary_rows]
-    x = np.arange(len(methods))
-
-    # 1. Accuracy comparison with 95% CIs
-    fig, ax = plt.subplots(figsize=(9, 5))
-    metrics_to_plot = ["precision@10", "recall@10", "ndcg@10", "map@10"]
-    width = 0.19
-    for idx, metric in enumerate(metrics_to_plot):
-        means = [r[metric] for r in summary_rows]
-        err_low = [max(0.0, r[metric] - ci_map[r["method_code"]][metric]["ci_low"]) for r in summary_rows]
-        err_high = [max(0.0, ci_map[r["method_code"]][metric]["ci_high"] - r[metric]) for r in summary_rows]
-        ax.bar(
-            x + (idx - 1.5) * width,
-            means,
-            width,
-            yerr=[err_low, err_high],
-            capsize=3,
-            label=metric.upper(),
-        )
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=15, ha="right")
-    ax.set_ylabel("Score")
-    ax.set_title("Accuracy Metrics @10 (95% Bootstrap CI)")
-    ax.legend()
-    ax.grid(axis="y", alpha=0.3)
-    fig.tight_layout()
-    p1 = os.path.join(charts_dir, "accuracy_comparison.png")
-    fig.savefig(p1, dpi=150)
-    plt.close(fig)
-    generated.append(p1)
-
-    # 2. Accuracy vs Diversity & Novelty tradeoff
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.5))
-    for r in summary_rows:
-        ax1.scatter(r["ild@10"], r["ndcg@10"], s=90)
-        ax1.annotate(r["method_code"], (r["ild@10"], r["ndcg@10"]), xytext=(4, 4), textcoords="offset points")
-    ax1.set_xlabel("Intra-List Diversity (ILD@10)")
-    ax1.set_ylabel("NDCG@10")
-    ax1.set_title("Accuracy vs. Diversity Tradeoff")
-    ax1.grid(alpha=0.3)
-
-    for r in summary_rows:
-        ax2.scatter(r["popularity_bias@10"], r["novelty@10"], s=90)
-        ax2.annotate(r["method_code"], (r["popularity_bias@10"], r["novelty@10"]), xytext=(4, 4), textcoords="offset points")
-    ax2.set_xlabel("Popularity Bias (Mean Train Count)")
-    ax2.set_ylabel("Novelty (Mean Self-Information Bits)")
-    ax2.set_title("Popularity Bias vs. Novelty")
-    ax2.grid(alpha=0.3)
-    fig.tight_layout()
-    p2 = os.path.join(charts_dir, "diversity_novelty_tradeoff.png")
-    fig.savefig(p2, dpi=150)
-    plt.close(fig)
-    generated.append(p2)
-
-    # 3. Cold-start curves (if available)
-    if cold_start_rows:
-        fig, ax = plt.subplots(figsize=(8, 4.8))
-        by_method: Dict[str, List[Tuple[int, float]]] = defaultdict(list)
-        for row in cold_start_rows:
-            by_method[row["method"]].append((int(row["k_obs"]), float(row["ndcg@10"])))
-        for mname, pts in sorted(by_method.items()):
-            pts.sort(key=lambda t: t[0])
-            ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o", label=mname)
-        ax.set_xticks(sorted({int(r["k_obs"]) for r in cold_start_rows}))
-        ax.set_xlabel("Observed Training Interactions (k_obs)")
-        ax.set_ylabel("NDCG@10")
-        ax.set_title("Controlled Cold-Start Performance (Identical Targets)")
-        ax.legend()
-        ax.grid(alpha=0.3)
-        fig.tight_layout()
-        p3 = os.path.join(charts_dir, "cold_start_curves.png")
-        fig.savefig(p3, dpi=150)
-        plt.close(fig)
-        generated.append(p3)
-
-    # 4. Latency comparison
-    fig, ax = plt.subplots(figsize=(8.5, 4.5))
-    means_ms = [r["latency_mean_ms"] for r in summary_rows]
-    p95_ms = [r["latency_p95_ms"] for r in summary_rows]
-    ax.bar(x - 0.18, means_ms, 0.35, label="Mean Latency (ms)")
-    ax.bar(x + 0.18, p95_ms, 0.35, label="P95 Latency (ms)")
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=15, ha="right")
-    ax.set_ylabel("Latency per User (ms)")
-    ax.set_title("Inference Latency Comparison")
-    ax.legend()
-    ax.grid(axis="y", alpha=0.3)
-    fig.tight_layout()
-    p4 = os.path.join(charts_dir, "latency_comparison.png")
-    fig.savefig(p4, dpi=150)
-    plt.close(fig)
-    generated.append(p4)
-
-    return generated
-
-
-def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
-    if not rows:
-        return
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fieldnames = list(rows[0].keys())
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MovieLens 100K Recommendation Evaluation CLI")
     parser.add_argument("--seed", type=int, default=42)
@@ -837,14 +472,18 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     )
 
     # Validation tuning ONLY (frozen before test)
-    tuning = _tune_on_validation(
+    tuning = tune_hyperparameters_on_validation(
         loader.train_df,
         loader.val_df,
         genre_matrix,
         sim_matrix,
         item_ids,
+        k=10,
+        max_val_users=None,
+        positive_threshold=POSITIVE_RATING_THRESHOLD,
+        random_state=args.seed,
         candidate_pool_size=args.candidate_pool_size,
-        seed=args.seed,
+        tune_mmr=True,
         logger=logger,
     )
     best_svd_cfg = tuning["best_svd_params"]
@@ -1211,12 +850,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                 if base_code in recs_by_method and e2e_users:
                     sub_recs_b = {u: recs_by_method[base_code][u] for u in e2e_users}
                     sub_lats_b = {u: latencies_by_method[base_code][u] for u in e2e_users}
-                    pu_b = _collect_per_user_metrics(
+                    pu_b = collect_per_user_metrics(
                         base_code, e2e_users, subset_gt, sub_recs_b, sub_lats_b, k_values,
                         sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
                     )
                     subset_pu[base_code] = pu_b
-                    s_row_b, cis_b = _summarize_method(
+                    s_row_b, cis_b = summarize_method(
                         base_code, e2e_users, sub_recs_b, pu_b, k_values, all_items,
                         seed=args.seed, candidate_recall=mean_candidate_recall,
                     )
@@ -1224,12 +863,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                     gemini_subset_ci_map[base_code] = cis_b
 
             if e2e_users:
-                pu_e2e = _collect_per_user_metrics(
+                pu_e2e = collect_per_user_metrics(
                     "M6_e2e", e2e_users, subset_gt, e2e_recs, m6_lats, k_values,
                     sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
                 )
                 subset_pu["M6_e2e"] = pu_e2e
-                s_row_e2e, cis_e2e = _summarize_method(
+                s_row_e2e, cis_e2e = summarize_method(
                     "M6_e2e", e2e_users, e2e_recs, pu_e2e, k_values, all_items,
                     seed=args.seed, candidate_recall=mean_candidate_recall,
                 )
@@ -1244,12 +883,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                         sub_recs_s = {u: recs_by_method[base_code][u] for u in succ_users}
                         sub_lats_s = {u: latencies_by_method[base_code][u] for u in succ_users}
                         tag = f"{base_code}_succ"
-                        pu_s = _collect_per_user_metrics(
+                        pu_s = collect_per_user_metrics(
                             tag, succ_users, succ_gt, sub_recs_s, sub_lats_s, k_values,
                             sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
                         )
                         subset_pu[tag] = pu_s
-                        s_row_s, cis_s = _summarize_method(
+                        s_row_s, cis_s = summarize_method(
                             tag, succ_users, sub_recs_s, pu_s, k_values, all_items,
                             seed=args.seed, candidate_recall=mean_candidate_recall,
                         )
@@ -1257,12 +896,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                         gemini_subset_summary_rows.append(s_row_s)
                         gemini_subset_ci_map[tag] = cis_s
 
-                pu_succ = _collect_per_user_metrics(
+                pu_succ = collect_per_user_metrics(
                     "M6_succ", succ_users, succ_gt, succ_recs, succ_lats, k_values,
                     sim_matrix, item_ids, item_counts, total_train_interactions, len(all_items),
                 )
                 subset_pu["M6_succ"] = pu_succ
-                s_row_succ, cis_succ = _summarize_method(
+                s_row_succ, cis_succ = summarize_method(
                     "M6_succ", succ_users, succ_recs, pu_succ, k_values, all_items,
                     seed=args.seed, candidate_recall=mean_candidate_recall,
                 )
@@ -1304,7 +943,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     for mcode in ("M1", "M2", "M3", "M4", "M5", "M6"):
         if mcode not in recs_by_method:
             continue
-        pu = _collect_per_user_metrics(
+        pu = collect_per_user_metrics(
             mcode,
             eval_users,
             eval_gt,
@@ -1323,7 +962,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
 
         r_met = svd_rating_metrics if mcode == "M2" else None
         cand_rec = mean_candidate_recall if mcode in ("M4", "M5", "M6") else None
-        s_row, cis = _summarize_method(
+        s_row, cis = summarize_method(
             mcode,
             eval_users,
             recs_by_method[mcode],
@@ -1461,25 +1100,25 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
                 )
 
     # Save artifacts
-    _write_csv(os.path.join(out_dir, "per_user_metrics.csv"), per_user_csv_rows)
-    _write_csv(os.path.join(out_dir, "summary_metrics.csv"), summary_rows)
-    _write_csv(os.path.join(out_dir, "statistical_comparisons.csv"), stat_rows)
-    _write_csv(os.path.join(out_dir, "cold_start_results.csv"), cold_start_rows)
+    write_csv(os.path.join(out_dir, "per_user_metrics.csv"), per_user_csv_rows)
+    write_csv(os.path.join(out_dir, "summary_metrics.csv"), summary_rows)
+    write_csv(os.path.join(out_dir, "statistical_comparisons.csv"), stat_rows)
+    write_csv(os.path.join(out_dir, "cold_start_results.csv"), cold_start_rows)
     if cold_start_cis:
         with open(os.path.join(out_dir, "cold_start_cis.json"), "w", encoding="utf-8") as f:
             json.dump({str(k): v for k, v in cold_start_cis.items()}, f, indent=2)
     if cold_start_comparisons:
-        _write_csv(os.path.join(out_dir, "cold_start_comparisons.csv"), cold_start_comparisons)
+        write_csv(os.path.join(out_dir, "cold_start_comparisons.csv"), cold_start_comparisons)
     if pool_sensitivity is not None:
-        _write_csv(os.path.join(out_dir, "validation_pool_sensitivity.csv"), pool_sensitivity["rows"])
+        write_csv(os.path.join(out_dir, "validation_pool_sensitivity.csv"), pool_sensitivity["rows"])
         with open(os.path.join(out_dir, "validation_pool_sensitivity.json"), "w", encoding="utf-8") as f:
             json.dump(pool_sensitivity, f, indent=2)
     if gemini_subset_summary_rows:
-        _write_csv(os.path.join(out_dir, "gemini_subset_summary.csv"), gemini_subset_summary_rows)
+        write_csv(os.path.join(out_dir, "gemini_subset_summary.csv"), gemini_subset_summary_rows)
         with open(os.path.join(out_dir, "gemini_subset_cis.json"), "w", encoding="utf-8") as f:
             json.dump(gemini_subset_ci_map, f, indent=2)
     if gemini_paired_rows:
-        _write_csv(os.path.join(out_dir, "gemini_paired_comparisons.csv"), gemini_paired_rows)
+        write_csv(os.path.join(out_dir, "gemini_paired_comparisons.csv"), gemini_paired_rows)
     if gemini_response_records:
         with open(os.path.join(out_dir, "gemini_per_user_responses.json"), "w", encoding="utf-8") as f:
             json.dump(gemini_response_records, f, indent=2)
@@ -1530,7 +1169,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         with open(os.path.join(out_dir, "sampling_procedure.json"), "w", encoding="utf-8") as f:
             json.dump(sampling_info, f, indent=2)
 
-    chart_paths = _generate_charts(
+    chart_paths = generate_charts(
         os.path.join(out_dir, "charts"), summary_rows, ci_map, cold_start_rows
     )
     logger.info("Saved all artifacts and %d charts to %s", len(chart_paths), out_dir)

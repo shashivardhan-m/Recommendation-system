@@ -32,7 +32,7 @@ from .content_based import (
     get_user_content_recommendations,
 )
 from .data_loader import ML100KLoader
-from .diversity import mmr_rerank
+from .diversity import mmr_rerank, normalize_score_dict
 from .popularity import fit_popularity_baseline, get_popularity_recommendations
 
 
@@ -56,18 +56,86 @@ def validate_hybrid_params(alpha: float, weighting: str) -> Tuple[float, str]:
     return alpha_val, weighting.strip()
 
 
-def _normalize_score_dict(scores: Dict[int, float]) -> Dict[int, float]:
-    """Min-max normalize a {item_id: score} dictionary to [0.0, 1.0]."""
-    if not scores:
-        return {}
-    vals = list(scores.values())
-    min_v = min(vals)
-    max_v = max(vals)
-    if max_v == min_v:
-        fill = 1.0 if max_v > 0.0 else 0.0
-        return {iid: fill for iid in scores}
-    span = max_v - min_v
-    return {iid: (val - min_v) / span for iid, val in scores.items()}
+_normalize_score_dict = normalize_score_dict
+
+
+def compute_adaptive_weights(
+    k_total: int,
+    k_pos: int,
+    w_cf_max: float,
+    w_cb_max: float,
+    tau_cf: float,
+    tau_cb: float,
+) -> Tuple[float, float, float]:
+    """Compute smooth convex history-gated weights ``(w_pop, w_cf, w_cb)``."""
+    w_cf = 0.0
+    if k_total > 0 and float(w_cf_max) > 0.0:
+        denom_cf = float(k_total) + float(tau_cf)
+        w_cf = (
+            float(w_cf_max) * (float(k_total) / denom_cf)
+            if denom_cf > 0.0
+            else float(w_cf_max)
+        )
+
+    w_cb = 0.0
+    if k_pos > 0 and float(w_cb_max) > 0.0:
+        denom_cb = float(k_pos) + float(tau_cb)
+        w_cb = (
+            float(w_cb_max) * (float(k_pos) / denom_cb)
+            if denom_cb > 0.0
+            else float(w_cb_max)
+        )
+
+    if (w_cf + w_cb) > 1.0:
+        scale = 1.0 / (w_cf + w_cb)
+        w_cf *= scale
+        w_cb *= scale
+    w_pop = max(0.0, 1.0 - w_cf - w_cb)
+    return w_pop, w_cf, w_cb
+
+
+def _resolve_candidate_pool(
+    user_id: Union[int, str],
+    ts,
+    item_ids: Optional[Sequence[int]],
+    user_interactions: Optional[Iterable[Tuple[int, float]]],
+    popularity_model: Optional[Dict[str, Any]],
+    exclude_rated: bool,
+    candidate_items: Optional[Iterable[int]],
+) -> Tuple[List[Tuple[int, float]], Set[int], Set[int], List[int]]:
+    """Resolve user interactions, rated items, valid catalog IDs, and candidate pool."""
+    interactions = _extract_user_interactions(user_id, ts, user_interactions)
+    rated_items: Set[int] = (
+        {iid for iid, _ in interactions} if exclude_rated else set()
+    )
+    if exclude_rated and ts is not None:
+        rated_items |= _get_rated_raw_items(ts, user_id)
+
+    catalog_ids: Set[int] = set()
+    if item_ids is not None:
+        catalog_ids |= {int(iid) for iid in item_ids}
+    if ts is not None:
+        catalog_ids |= {int(ts.to_raw_iid(inner_iid)) for inner_iid in ts.all_items()}
+    if popularity_model is not None:
+        catalog_ids |= set(popularity_model.get("known_items", set()))
+
+    if not catalog_ids:
+        return interactions, rated_items, catalog_ids, []
+
+    if candidate_items is not None:
+        pool_set: Set[int] = set()
+        for raw_iid in candidate_items:
+            try:
+                iid = int(raw_iid)
+            except (TypeError, ValueError):
+                continue
+            if iid in catalog_ids and iid not in rated_items:
+                pool_set.add(iid)
+        pool = sorted(pool_set)
+    else:
+        pool = sorted(catalog_ids - rated_items)
+
+    return interactions, rated_items, catalog_ids, pool
 
 
 def _extract_user_interactions(
@@ -143,38 +211,15 @@ def hybrid_recommendations(
         )
 
     ts = trainset if trainset is not None else getattr(svd, "trainset", None)
-    interactions = _extract_user_interactions(user_id, ts, user_interactions)
-    rated_items: Set[int] = (
-        {iid for iid, _ in interactions} if exclude_rated else set()
+    interactions, rated_items, catalog_ids, pool = _resolve_candidate_pool(
+        user_id=user_id,
+        ts=ts,
+        item_ids=item_ids,
+        user_interactions=user_interactions,
+        popularity_model=popularity_model,
+        exclude_rated=exclude_rated,
+        candidate_items=candidate_items,
     )
-    if exclude_rated and ts is not None:
-        rated_items |= _get_rated_raw_items(ts, user_id)
-
-    # Determine valid catalog of item IDs
-    catalog_ids: Set[int] = set()
-    if item_ids is not None:
-        catalog_ids |= {int(iid) for iid in item_ids}
-    if ts is not None:
-        catalog_ids |= {int(ts.to_raw_iid(inner_iid)) for inner_iid in ts.all_items()}
-    if popularity_model is not None:
-        catalog_ids |= set(popularity_model.get("known_items", set()))
-
-    if not catalog_ids:
-        return []
-
-    if candidate_items is not None:
-        pool_set: Set[int] = set()
-        for raw_iid in candidate_items:
-            try:
-                iid = int(raw_iid)
-            except (TypeError, ValueError):
-                continue
-            if iid in catalog_ids and iid not in rated_items:
-                pool_set.add(iid)
-        pool = sorted(pool_set)
-    else:
-        pool = sorted(catalog_ids - rated_items)
-
     if not pool:
         return []
 
@@ -346,56 +391,28 @@ def adaptive_hybrid_recommendations(
         raise ValueError("reg_fold must be strictly positive")
 
     ts = trainset if trainset is not None else getattr(svd, "trainset", None)
-    interactions = _extract_user_interactions(user_id, ts, user_interactions)
-    rated_items: Set[int] = (
-        {iid for iid, _ in interactions} if exclude_rated else set()
+    interactions, _, _, pool = _resolve_candidate_pool(
+        user_id=user_id,
+        ts=ts,
+        item_ids=item_ids,
+        user_interactions=user_interactions,
+        popularity_model=popularity_model,
+        exclude_rated=exclude_rated,
+        candidate_items=candidate_items,
     )
-    if exclude_rated and ts is not None:
-        rated_items |= _get_rated_raw_items(ts, user_id)
-
-    catalog_ids: Set[int] = set()
-    if item_ids is not None:
-        catalog_ids |= {int(iid) for iid in item_ids}
-    if ts is not None:
-        catalog_ids |= {int(ts.to_raw_iid(inner_iid)) for inner_iid in ts.all_items()}
-    if popularity_model is not None:
-        catalog_ids |= set(popularity_model.get("known_items", set()))
-
-    if not catalog_ids:
-        return []
-
-    if candidate_items is not None:
-        pool = sorted(
-            {
-                int(raw_iid)
-                for raw_iid in candidate_items
-                if int(raw_iid) in catalog_ids and int(raw_iid) not in rated_items
-            }
-        )
-    else:
-        pool = sorted(catalog_ids - rated_items)
-
     if not pool:
         return []
 
     k_total = len(interactions)
     k_pos = sum(1 for _, r in interactions if float(r) >= float(positive_threshold))
-
-    w_cf = 0.0
-    if k_total > 0 and float(w_cf_max) > 0.0:
-        denom_cf = float(k_total) + float(tau_cf)
-        w_cf = float(w_cf_max) * (float(k_total) / denom_cf) if denom_cf > 0.0 else float(w_cf_max)
-
-    w_cb = 0.0
-    if k_pos > 0 and float(w_cb_max) > 0.0:
-        denom_cb = float(k_pos) + float(tau_cb)
-        w_cb = float(w_cb_max) * (float(k_pos) / denom_cb) if denom_cb > 0.0 else float(w_cb_max)
-
-    if (w_cf + w_cb) > 1.0:
-        scale = 1.0 / (w_cf + w_cb)
-        w_cf *= scale
-        w_cb *= scale
-    w_pop = max(0.0, 1.0 - w_cf - w_cb)
+    w_pop, w_cf, w_cb = compute_adaptive_weights(
+        k_total=k_total,
+        k_pos=k_pos,
+        w_cf_max=float(w_cf_max),
+        w_cb_max=float(w_cb_max),
+        tau_cf=float(tau_cf),
+        tau_cb=float(tau_cb),
+    )
 
     pop_norm: Dict[int, float] = {}
     if popularity_model is not None:

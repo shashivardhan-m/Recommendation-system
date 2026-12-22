@@ -4,6 +4,15 @@ All notable changes verified in git history and the workspace are recorded below
 
 ---
 
+## [Unreleased] — Repository Cleanup, Code Consolidation & Hygiene
+
+### Changed & Cleaned
+- **Documentation & Layout Consolidation:** Moved reference guides (`DATASET.md`, `METHODOLOGY.md`, `GEMINI_INTEGRATION.md`, `LIMITATIONS.md`, `REPRODUCIBILITY.md`) into [`docs/`](docs/), consolidated redundant pre-remediation/intermediate audit snapshots (`AUDIT_REPORT.md`, `FINAL_AUDIT_REPORT.md`) into [`FINAL_VERIFICATION_REPORT.md`](FINAL_VERIFICATION_REPORT.md), removed redundant root `experiments/benchmark_hybrid.py`, `RecommendationSystems/experiments/benchmark.py`, and `RecommendationSystems/.gitignore`, and removed unused `requirements-dev.txt` copy from [`Dockerfile`](Dockerfile).
+- **Algorithmic & Benchmark Modularization (Zero Functional/Result Changes):** Shared `normalize_score_dict` across [`diversity.py`](RecommendationSystems/recommendation/diversity.py), [`hybrid.py`](RecommendationSystems/recommendation/hybrid.py), [`benchmark_pipeline.py`](RecommendationSystems/recommendation/benchmark_pipeline.py), and [`users/services.py`](RecommendationSystems/users/services.py); shared `compute_adaptive_weights` and `default_svd_hyperparameters()`; extracted [`experiments/reporting.py`](RecommendationSystems/experiments/reporting.py) and unified validation tuning in `tune_hyperparameters_on_validation()`; removed unused symbols (`ConfigurationError`, `validate_candidate_items`, `fallback_rerank`, unused `get_user_model`, dead `iid_to_pos`).
+- **Bug Fixes & Reproducibility Hygiene:** Fixed positional `predict_rating(svd, trainset, uid, iid)` argument ordering bug in [`users/services.py`](RecommendationSystems/users/services.py) and [`test_mlops_reproducibility.py`](RecommendationSystems/tests/test_mlops_reproducibility.py); normalized paths in [`ml100k_split_metadata.json`](RecommendationSystems/models/ml100k_split_metadata.json) to repo-relative strings; isolated `pytest` model writes to an auto-cleaned temporary directory in [`conftest.py`](RecommendationSystems/conftest.py); updated stale template defaults/labels and normalized CRLF line endings.
+
+---
+
 ## [Unreleased] — Stratified Gemini `v2` Methodology, Verified Pricing & Quota Scheduling
 
 ### Added & Updated
@@ -53,7 +62,7 @@ All notable changes verified in git history and the workspace are recorded below
   - Automated dataset setup/verification CLI ([`setup_dataset.py`](RecommendationSystems/scripts/setup_dataset.py)), reproducible training CLI ([`train_models.py`](RecommendationSystems/scripts/train_models.py)), and SHA-256 artifact versioning ([`artifact_versioning.py`](RecommendationSystems/recommendation/artifact_versioning.py) -> `model_manifest.json`).
   - Secret-redacting structured JSON logging ([`logging_utils.py`](RecommendationSystems/recommendation/logging_utils.py)) integrated into Django `LOGGING`, training CLIs, and benchmarks.
   - Cross-environment `pytest` Django bootstrap ([`conftest.py`](RecommendationSystems/conftest.py)), GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), and MLOps test suite ([`test_mlops_reproducibility.py`](RecommendationSystems/tests/test_mlops_reproducibility.py)).
-  - Portfolio documentation suite (`README.md`, `REPRODUCIBILITY.md`, `LIMITATIONS.md`, `SECURITY.md`, `CHANGELOG.md`, updated `AUDIT_REPORT.md`).
+  - Portfolio documentation suite (`README.md`, [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md), [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md), `SECURITY.md`, `CHANGELOG.md`; superseded audit reports consolidated into [`FINAL_VERIFICATION_REPORT.md`](FINAL_VERIFICATION_REPORT.md)).
 
 ### Security & Fixes
 - Replaced broken custom auth and plaintext/double-hashed passwords with `django.contrib.auth` (`User` + `UserRegistrationModel` 1-to-1 link, migration `0003` removing unnecessary PII).
@@ -69,7 +78,7 @@ All notable changes verified in git history and the workspace are recorded below
 - Repaired syntax errors across `content_based.py`, `hybrid.py`, and `gemini_reranker.py`; implemented Surprise SVD collaborative filtering (`collaborative.py`), popularity baseline (`popularity.py`), normalized weighted hybrid ranking (`hybrid.py`), and MMR diversity reranking (`diversity.py`).
 - Implemented deterministic chronological `70/15/15` splitting (`data_loader.py`), validation-only tuning & controlled cold-start evaluation (`benchmark_pipeline.py`), exact ranking/beyond-accuracy metrics (`evaluator.py`), and paired statistical tests with Holm-Bonferroni correction (`statistics.py`).
 - Completed full non-LLM MovieLens 100K benchmark (`887` eligible test users, `100` cold-start users) saved under `RecommendationSystems/experiments/results/full_non_llm/`.
-- Authored initial `AUDIT_REPORT.md`, `DATASET.md`, `METHODOLOGY.md`, `GEMINI_INTEGRATION.md`, and `EXPERIMENT_RESULTS.md`.
+- Authored initial audit report, [`docs/DATASET.md`](docs/DATASET.md), [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md), [`docs/GEMINI_INTEGRATION.md`](docs/GEMINI_INTEGRATION.md), and `EXPERIMENT_RESULTS.md`.
 
 ---
 

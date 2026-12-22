@@ -1,5 +1,5 @@
-# Exact runtime package versions audited with zero known CVEs via pip-audit (2026-12-07)
-# Regenerate inside a clean venv via: pip freeze --exclude-editable
+# Pinned direct runtime package versions audited with zero known CVEs via pip-audit (2026-12-07)
+# Keep version pins aligned with requirements.txt bounds when updating.
 Django==6.0.11
 google-genai==3.7.0
 gunicorn==25.3.0

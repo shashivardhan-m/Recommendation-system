@@ -67,7 +67,7 @@
                 {% endif %}
             </div>
             <div class="kpi-note">
-                Budget cap: ${{ research.api_telemetry.gemini_evaluation.max_api_cost_usd|default:"0.50" }} · {{ research.api_telemetry.gemini_evaluation.model|default:"gemini-2.5-flash" }}
+                Budget cap: ${{ research.api_telemetry.gemini_evaluation.max_api_cost_usd|default:"0.50" }} · {{ research.api_telemetry.gemini_evaluation.model|default:"gemini-3.5-flash-lite" }}
             </div>
         </div>
     </div>
@@ -165,7 +165,7 @@
                         </tr>
                         <tr>
                             <th>Model Target</th>
-                            <td class="mono">{{ research.api_telemetry.gemini_evaluation.model|default:"gemini-2.5-flash" }}</td>
+                            <td class="mono">{{ research.api_telemetry.gemini_evaluation.model|default:"gemini-3.5-flash-lite" }}</td>
                         </tr>
                         <tr>
                             <th>Total Requests / Live Successes</th>

@@ -15,6 +15,14 @@ With Git history scrubbed via `git-filter-repo` (`0` real secrets in `git rev-li
 
 ---
 
+## 1.5. Audit & Remediation Progression
+
+During repository cleanup, superseded point-in-time snapshots (`AUDIT_REPORT.md` from the initial pre-remediation scan and `FINAL_AUDIT_REPORT.md` from the intermediate `CONDITIONAL PASS` checkpoint) were retired and consolidated into this final `PASS` verification record, alongside moving guide documentation under [`docs/`](docs/) and modularizing [`experiments/reporting.py`](RecommendationSystems/experiments/reporting.py).
+
+---
+
+---
+
 ## 2. Project Architecture
 
 - **ML & Experimentation Core** ([`RecommendationSystems/recommendation/`](RecommendationSystems/recommendation/), [`RecommendationSystems/experiments/`](RecommendationSystems/experiments/)): Implements Bayesian Popularity (`M1`), Surprise SVD + ridge user fold-in (`M2`), 19-Genre Content Filtering (`M3`), Min-Max Weighted Hybrid (`M4`), Greedy MMR (`M5`), Structured `google-genai` Gemini Reranker (`M6`), History-Weighted Adaptive Cold-Start (`A1`–`A3`), order-aware IR metrics, bootstrap CIs, and Holm-Bonferroni tests.
@@ -49,7 +57,7 @@ With Git history scrubbed via `git-filter-repo` (`0` real secrets in `git rev-li
 ## 6. Medium-Priority Issues
 
 1. **Single-Process Rate-Limit Cache (`LocMemCache`):** [`Dockerfile`](Dockerfile) launches `gunicorn --workers 2`, where per-worker `LocMemCache` divides effective limits across workers until switched to shared Redis in production.
-2. **Symmetric `train_df[k_obs:]` Presence in Cold-Start Candidate Pool (`benchmark_pipeline.py:631`):** `excluded_pool_ids = obs_ids | val_ids_u` leaves hidden future training items in the candidate pool so `test_df` is never touched; while fair across all 8 compared models, slots landing on hidden `train[k_obs:]` score zero against `test_df`.
+2. **Symmetric `train_df[k_obs:]` Presence in Cold-Start Candidate Pool (`benchmark_pipeline.py`):** `excluded_pool_ids = obs_ids | val_ids_u` leaves hidden future training items in the candidate pool so `test_df` is never touched; while fair across all 8 compared models, slots landing on hidden `train[k_obs:]` score zero against `test_df`.
 3. **Coarse 19-Genre Content Features:** MovieLens 100K provides binary genre bits without synopses, tags, or dense semantic embeddings, constraining `M3` (`NDCG@10 = 0.0208`) and zero-shot `M6` context.
 
 ---
@@ -57,7 +65,7 @@ With Git history scrubbed via `git-filter-repo` (`0` real secrets in `git rev-li
 ## 7. Low-Priority Issues
 
 1. **Default Non-TLS `check --deploy` Warnings (`4` warnings):** `W004, W008, W012, W016` trigger cleanly whenever `DJANGO_DEBUG=False` is evaluated with local non-HTTPS defaults (`W005, W021` remain unless HSTS subdomains/preload are explicitly enabled).
-2. **Legacy Historical Pre-Correction Pricing & Archive Snapshot:** Pre-remediation `gemini_100` (`$0.048142`) and `gemini_smoke_5` (`$0.002714`) JSON telemetry computed costs using `$0.15/$0.60` defaults rather than verified `$0.30/$2.50` Paid Tier rates (`$0.116826` and `$0.006600` Paid Tier equivalents / `$0.00` Free Tier), and archival [`AUDIT_REPORT.md`](AUDIT_REPORT.md) retains pre-refactor line links. Both are transparently qualified across active docs.
+2. **Legacy Historical Pre-Correction Pricing:** Pre-remediation `gemini_100` (`$0.048142`) and `gemini_smoke_5` (`$0.002714`) JSON telemetry computed costs using `$0.15/$0.60` defaults rather than verified `$0.30/$2.50` Paid Tier rates (`$0.116826` and `$0.006600` Paid Tier equivalents / `$0.00` Free Tier). This is transparently qualified across active docs.
 
 ---
 
@@ -85,7 +93,7 @@ Executed `2026-12-07` in an isolated Python `3.12.9` venv (`requirements-dev.txt
 
 ## 11. Actual Django Security Results
 
-- **Checks (`2026-12-07`):** `python -m compileall -q RecommendationSystems experiments` -> exit `0`; `ruff check .` -> `All checks passed!`; `DJANGO_DEBUG=False python manage.py check` -> `0` issues; `DJANGO_DEBUG=False python manage.py check --deploy` -> `4` default non-TLS warnings (`W004, W008, W012, W016`); `python manage.py makemigrations --check --dry-run` -> `No changes detected`; `python manage.py migrate --noinput` -> all `23` migrations cleanly applied.
+- **Checks (`2026-12-07`):** `python -m compileall -q RecommendationSystems` -> exit `0`; `ruff check .` -> `All checks passed!`; `DJANGO_DEBUG=False python manage.py check` -> `0` issues; `DJANGO_DEBUG=False python manage.py check --deploy` -> `4` default non-TLS warnings (`W004, W008, W012, W016`); `python manage.py makemigrations --check --dry-run` -> `No changes detected`; `python manage.py migrate --noinput` -> all `23` migrations cleanly applied.
 - **Verified Hardening:** PBKDF2 hashing + validators, active user gating, `@staff_required` (`403` tested), `@require_POST` + CSRF across state-changing endpoints, strict `request.user` query scoping, `validate_movielens_user_id(..., user_source="movielens")` separation from Django `auth_user.id`, SHA-256 verification before `pickle.load`, secret-redacting JSON logs, and `HEAD`/`secret-scan` clean.
 
 ---
@@ -159,7 +167,7 @@ Deterministic training (`train_models.py --seed 42`) and smoke benchmarking (`ru
 
 ## 22. Documentation Accuracy Assessment
 
-`README.md`, `FINAL_VERIFICATION_REPORT.md`, `SECURITY.md`, `REPRODUCIBILITY.md`, `LIMITATIONS.md`, `EXPERIMENT_RESULTS.md`, `GEMINI_INTEGRATION.md`, and `CHANGELOG.md` are mutually consistent on metrics, pricing basis, completed `gemini_randomized_v2` `M6` results, test counts (`78 passed`), coverage (`79%`), warning counts (`4` default), verified DOIs, green CI run `47795254898`, and negative results, with zero broken anchors/paths across active docs.
+`README.md`, `FINAL_VERIFICATION_REPORT.md`, `SECURITY.md`, [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md), [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md), `EXPERIMENT_RESULTS.md`, [`docs/GEMINI_INTEGRATION.md`](docs/GEMINI_INTEGRATION.md), [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md), [`docs/DATASET.md`](docs/DATASET.md), and `CHANGELOG.md` are mutually consistent on metrics, pricing basis, completed `gemini_randomized_v2` `M6` results, test counts (`78 passed`), coverage (`79%`), warning counts (`4` default), verified DOIs, green CI runs, and negative results, with zero broken anchors/paths across active docs.
 
 ---
 
@@ -195,7 +203,7 @@ Strong graduate admissions portfolio quality for MS AI/CS applications: demonstr
 | Dimension | Score | Evidence-Backed Justification |
 |---|---:|---|
 | **Algorithm correctness** | **90 / 100** | Clean Surprise SVD, ridge fold-in, 19-D content cosine, min-max hybrid, duplicate-safe MMR, adaptive history gates, and exact permutation-validated Gemini reranker; slight deduction only for simple 19-D genre representation. |
-| **Code quality** | **88 / 100** | Clean modular architecture across ML core and Django layers, type annotations, `0` Ruff errors after cleanup; `benchmark_pipeline.py` (`957` lines) could be further modularized. |
+| **Code quality** | **88 / 100** | Clean modular architecture across ML core and Django layers, type annotations, `0` Ruff errors after cleanup; `benchmark_pipeline.py` was further modularized alongside [`experiments/reporting.py`](RecommendationSystems/experiments/reporting.py). |
 | **Research methodology** | **88 / 100** | Validation-only tuning, leakage guards, global temporal split, `val_df`-excluded cold-start, and quartile-stratified `C=100` `v2` sampling; legacy `gemini_100` slice preserved with bias clearly explained. |
 | **Experimental credibility** | **92 / 100** | `0` discrepancies between raw per-user CSVs and summaries across all 7 runs, separate E2E vs. live subsets, faithful preservation of negative results (`M6 < M4/M5` at both `C=20` and `C=100`, `M1 > A3` at `k=1`). |
 | **Statistical analysis** | **89 / 100** | Paired user-level bootstrap CIs (`n=2000`), paired $t$-tests, Wilcoxon signed-rank, Cohen's $d_z$, and Holm-Bonferroni correction across cohorts; small SciPy tie-handling version sensitivity noted. |

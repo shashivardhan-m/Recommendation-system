@@ -12,9 +12,12 @@ import pickle
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
 
-from recommendation.artifact_versioning import verify_artifact_checksum, write_model_manifest
+from recommendation.artifact_versioning import (
+    default_svd_hyperparameters,
+    verify_artifact_checksum,
+    write_model_manifest,
+)
 from recommendation.collaborative import (
     get_top_n_predictions,
     load_svd_model,
@@ -32,6 +35,7 @@ from recommendation.content_based import (
     build_user_profile,
     compute_content_features,
     get_user_content_recommendations,
+    score_user_profile,
 )
 from recommendation.data_loader import (
     build_safe_user_prompt_context,
@@ -45,7 +49,11 @@ from recommendation.gemini_reranker import (
     is_available as is_gemini_available,
     rerank_candidates,
 )
-from recommendation.hybrid import hybrid_recommendations, validate_hybrid_params
+from recommendation.hybrid import (
+    hybrid_recommendations,
+    normalize_score_dict,
+    validate_hybrid_params,
+)
 from recommendation.popularity import fit_popularity_baseline, get_popularity_recommendations
 
 
@@ -124,13 +132,7 @@ class RecommendationService:
                 if os.path.isfile(svd_path) and os.path.isfile(pop_path):
                     write_model_manifest(
                         artifacts={"svd": svd_path, "popularity": pop_path},
-                        hyperparameters={
-                            "svd_n_factors": CONFIG["svd_n_factors"],
-                            "svd_n_epochs": CONFIG["svd_n_epochs"],
-                            "svd_lr_all": CONFIG["svd_lr_all"],
-                            "svd_reg_all": CONFIG["svd_reg_all"],
-                            "svd_random_state": CONFIG["svd_random_state"],
-                        },
+                        hyperparameters=default_svd_hyperparameters(),
                         split_stats=loader.split_stats,
                         output_dir=MODEL_SAVE_PATH,
                     )
@@ -166,25 +168,24 @@ class RecommendationService:
         selected: List[Dict[str, Any]] = []
 
         for iid, count in ranked[:120]:
+            if len(selected) >= limit:
+                break
             info = self.item_details.get(int(iid))
             if not info:
                 continue
             genres = info.get("genres", [])
             primary = genres[0] if genres else "unknown"
-            if primary not in seen_primary_genres or len(selected) < limit:
-                if len(selected) >= limit:
-                    break
-                if primary not in seen_primary_genres or len(seen_primary_genres) >= 8:
-                    seen_primary_genres.add(primary)
-                    selected.append(
-                        {
-                            "item_id": int(iid),
-                            "title": info["title"],
-                            "release_year": info.get("release_year"),
-                            "genres": genres,
-                            "rating_count": int(count),
-                        }
-                    )
+            if primary not in seen_primary_genres or len(seen_primary_genres) >= 8:
+                seen_primary_genres.add(primary)
+                selected.append(
+                    {
+                        "item_id": int(iid),
+                        "title": info["title"],
+                        "release_year": info.get("release_year"),
+                        "genres": genres,
+                        "rating_count": int(count),
+                    }
+                )
         return selected[:limit]
 
     def search_movies(
@@ -325,25 +326,54 @@ class RecommendationService:
         if profile is None or self.genre_matrix is None:
             return {}
 
-        sims = cosine_similarity(profile.reshape(1, -1), self.genre_matrix)[0]
-        id_to_idx = {int(iid): idx for idx, iid in enumerate(self.item_ids)}
+        return dict(
+            score_user_profile(
+                profile,
+                self.genre_matrix,
+                self.item_ids,
+                candidate_items=candidate_pool,
+            )
+        )
+
+    @staticmethod
+    def _validate_generation_params(alpha: float, mmr_lambda: float) -> None:
+        validate_hybrid_params(alpha, "alpha")
+        if isinstance(mmr_lambda, bool) or not (0.0 <= float(mmr_lambda) <= 1.0):
+            raise ValueError("mmr_lambda must be between 0.0 and 1.0")
+
+    @staticmethod
+    def _empty_gemini_meta() -> Dict[str, Any]:
         return {
-            int(iid): float(sims[id_to_idx[int(iid)]])
-            for iid in candidate_pool
-            if int(iid) in id_to_idx
+            "used": False,
+            "source": "none",
+            "is_fallback": False,
+            "error_type": None,
+            "explanation": None,
         }
 
     @staticmethod
-    def _normalize_scores(score_dict: Dict[int, float]) -> Dict[int, float]:
-        if not score_dict:
-            return {}
-        vals = list(score_dict.values())
-        min_v, max_v = min(vals), max(vals)
-        if max_v == min_v:
-            fill = 1.0 if max_v > 0.0 else 0.0
-            return {k: fill for k in score_dict}
-        span = max_v - min_v
-        return {k: (v - min_v) / span for k, v in score_dict.items()}
+    def _run_gemini_rerank(
+        base_pool: Sequence[Tuple[int, float]],
+        enriched: Sequence[CandidateItem],
+        user_preferences: Dict[str, Any],
+        top_n: int,
+        held_out_items: Optional[Set[int]] = None,
+    ) -> Tuple[List[Tuple[int, float]], Dict[str, Any]]:
+        gem_res = rerank_candidates(
+            candidates=enriched,
+            user_preferences=user_preferences,
+            held_out_items=held_out_items,
+        )
+        score_map = {iid: sc for iid, sc in base_pool}
+        selected = [(iid, score_map.get(iid, 0.0)) for iid in gem_res.reranked_ranking[:top_n]]
+        gemini_meta = {
+            "used": gem_res.success and not gem_res.is_fallback,
+            "source": gem_res.source,
+            "is_fallback": gem_res.is_fallback,
+            "error_type": gem_res.error_type,
+            "explanation": gem_res.explanation,
+        }
+        return selected, gemini_meta
 
     def _format_recommendations(
         self,
@@ -452,9 +482,7 @@ class RecommendationService:
     ) -> Dict[str, Any]:
         """Generate recommendations strictly for an authenticated Django web user."""
         self.ensure_loaded()
-        validate_hybrid_params(alpha, "alpha")
-        if not (0.0 <= float(mmr_lambda) <= 1.0):
-            raise ValueError("mmr_lambda must be between 0.0 and 1.0")
+        self._validate_generation_params(alpha, mmr_lambda)
 
         rated_set = {int(iid) for iid, _ in user_ratings}
         pool = [iid for iid in self.item_ids if iid not in rated_set]
@@ -464,13 +492,7 @@ class RecommendationService:
 
         fallback_used = False
         fallback_reason = None
-        gemini_meta: Dict[str, Any] = {
-            "used": False,
-            "source": "none",
-            "is_fallback": False,
-            "error_type": None,
-            "explanation": None,
-        }
+        gemini_meta = self._empty_gemini_meta()
 
         def pop_pairs(limit: int) -> List[Tuple[int, float]]:
             return get_popularity_recommendations(
@@ -487,8 +509,8 @@ class RecommendationService:
             if not collab_scores and not content_scores:
                 return pop_pairs(limit), {}, {}
 
-            c_norm = self._normalize_scores(collab_scores)
-            cont_norm = self._normalize_scores(content_scores)
+            c_norm = normalize_score_dict(collab_scores)
+            cont_norm = normalize_score_dict(content_scores)
             combined: Dict[int, float] = {}
 
             if collab_scores and content_scores:
@@ -574,22 +596,17 @@ class RecommendationService:
                 "positive_history": pos_hist,
                 "excluded_item_ids": sorted(rated_set),
             }
-            gem_res = rerank_candidates(
-                candidates=enriched,
+            selected, gemini_meta = self._run_gemini_rerank(
+                base_pool=base_pool,
+                enriched=enriched,
                 user_preferences=user_prefs,
+                top_n=top_n,
             )
-            score_map = {iid: h_score for iid, h_score in base_pool}
-            selected = [(iid, score_map.get(iid, 0.0)) for iid in gem_res.reranked_ranking[:top_n]]
-            gemini_meta = {
-                "used": gem_res.success and not gem_res.is_fallback,
-                "source": gem_res.source,
-                "is_fallback": gem_res.is_fallback,
-                "error_type": gem_res.error_type,
-                "explanation": gem_res.explanation,
-            }
-            if gem_res.is_fallback:
+            if gemini_meta["is_fallback"]:
                 fallback_used = True
-                fallback_reason = (fallback_reason or "") + (gem_res.explanation or "Gemini unavailable; returned hybrid ranking.")
+                fallback_reason = (fallback_reason or "") + (
+                    gemini_meta["explanation"] or "Gemini unavailable; returned hybrid ranking."
+                )
         else:
             raise ValueError(f"Unsupported recommendation method: {method!r}")
 
@@ -639,9 +656,7 @@ class RecommendationService:
             known_users=self.known_ml_users,
             user_source="movielens",
         )
-        validate_hybrid_params(alpha, "alpha")
-        if not (0.0 <= float(mmr_lambda) <= 1.0):
-            raise ValueError("mmr_lambda must be between 0.0 and 1.0")
+        self._validate_generation_params(alpha, mmr_lambda)
 
         train_hist = self.loader.get_user_interactions(ml_uid, trainset=self.trainset)
         observed = {iid for iid, _ in train_hist}
@@ -649,13 +664,7 @@ class RecommendationService:
 
         fallback_used = False
         fallback_reason = None
-        gemini_meta: Dict[str, Any] = {
-            "used": False,
-            "source": "none",
-            "is_fallback": False,
-            "error_type": None,
-            "explanation": None,
-        }
+        gemini_meta = self._empty_gemini_meta()
 
         if method == "popularity":
             selected = get_popularity_recommendations(
@@ -757,23 +766,16 @@ class RecommendationService:
             held_out = set(self.loader.val_df[self.loader.val_df["user_id"] == ml_uid]["item_id"]) | set(
                 self.loader.test_df[self.loader.test_df["user_id"] == ml_uid]["item_id"]
             )
-            gem_res = rerank_candidates(
-                candidates=enriched,
+            selected, gemini_meta = self._run_gemini_rerank(
+                base_pool=hyb_pool,
+                enriched=enriched,
                 user_preferences=prefs,
+                top_n=top_n,
                 held_out_items=held_out,
             )
-            score_map = {iid: sc for iid, sc in hyb_pool}
-            selected = [(iid, score_map.get(iid, 0.0)) for iid in gem_res.reranked_ranking[:top_n]]
-            gemini_meta = {
-                "used": gem_res.success and not gem_res.is_fallback,
-                "source": gem_res.source,
-                "is_fallback": gem_res.is_fallback,
-                "error_type": gem_res.error_type,
-                "explanation": gem_res.explanation,
-            }
-            if gem_res.is_fallback:
+            if gemini_meta["is_fallback"]:
                 fallback_used = True
-                fallback_reason = gem_res.explanation or "Gemini unavailable; returned hybrid ranking."
+                fallback_reason = gemini_meta["explanation"] or "Gemini unavailable; returned hybrid ranking."
         else:
             raise ValueError(f"Unsupported recommendation method: {method!r}")
 
@@ -781,7 +783,7 @@ class RecommendationService:
         demo_cont_scores: Dict[int, float] = {}
         if method in ("hybrid", "mmr"):
             demo_c_scores = {
-                iid: predict_rating(self.svd, self.trainset, ml_uid, iid)
+                iid: predict_rating(self.svd, ml_uid, iid, trainset=self.trainset)
                 for iid, _ in selected
             }
             demo_cont_scores = self._score_real_user_content(train_hist, (), [iid for iid, _ in selected])

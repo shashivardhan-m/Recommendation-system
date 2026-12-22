@@ -257,7 +257,7 @@ def onboarding(request):
     """Real-user onboarding through movie ratings and explicit genre preferences."""
     service = get_recommendation_service()
     sample_movies = service.get_onboarding_movies(limit=12)
-    valid_movie_ids = {m["item_id"] for m in sample_movies} | set(service.item_details.keys())
+    valid_movie_ids = set(service.item_details.keys())
 
     existing_genres = list(
         UserGenrePreference.objects.filter(user=request.user).values_list("genre", flat=True)
@@ -340,11 +340,9 @@ def recommender_view(request):
             method = form.cleaned_data["method"]
             top_n = form.cleaned_data.get("top_n") or 10
             alpha = form.cleaned_data.get("alpha")
-            if alpha is None:
-                alpha = 0.75
+            alpha = 0.75 if alpha is None else alpha
             mmr_lambda = form.cleaned_data.get("mmr_lambda")
-            if mmr_lambda is None:
-                mmr_lambda = 0.3
+            mmr_lambda = 0.3 if mmr_lambda is None else mmr_lambda
 
             try:
                 if mode == "benchmark_demo":
@@ -424,6 +422,35 @@ def recommender_view(request):
     )
 
 
+def _history_entry_to_result(entry: RecommendationHistory, user) -> dict:
+    """Convert a persisted RecommendationHistory row into a workspace/PDF payload."""
+    return {
+        "app_user_id": user.id,
+        "username": user.username,
+        "mode": entry.mode,
+        "mode_label": entry.mode_label,
+        "demo_user_id": entry.demo_user_id,
+        "method": entry.method,
+        "top_n": entry.top_n,
+        "alpha": entry.alpha,
+        "mmr_lambda": entry.mmr_lambda,
+        "is_cold_start": entry.is_cold_start,
+        "n_user_ratings": 0,
+        "preferred_genres": [],
+        "fallback_used": entry.fallback_used,
+        "fallback_reason": entry.fallback_reason or None,
+        "gemini": {
+            "used": entry.gemini_used,
+            "source": entry.gemini_source,
+            "is_fallback": entry.fallback_used and entry.method == "gemini",
+            "error_type": None,
+            "explanation": entry.gemini_explanation or None,
+        },
+        "gemini_available": is_gemini_available(),
+        "recommendations": entry.results_json,
+    }
+
+
 @login_required
 def recommendation_history(request):
     """Display and manage the logged-in user's recommendation run history."""
@@ -448,31 +475,7 @@ def recommendation_history(request):
             messages.success(request, "Removed recommendation run from history.")
             return redirect("recommendation_history")
         if action == "load":
-            request.session["last_recommendations"] = {
-                "app_user_id": request.user.id,
-                "username": request.user.username,
-                "mode": entry.mode,
-                "mode_label": entry.mode_label,
-                "demo_user_id": entry.demo_user_id,
-                "method": entry.method,
-                "top_n": entry.top_n,
-                "alpha": entry.alpha,
-                "mmr_lambda": entry.mmr_lambda,
-                "is_cold_start": entry.is_cold_start,
-                "n_user_ratings": 0,
-                "preferred_genres": [],
-                "fallback_used": entry.fallback_used,
-                "fallback_reason": entry.fallback_reason or None,
-                "gemini": {
-                    "used": entry.gemini_used,
-                    "source": entry.gemini_source,
-                    "is_fallback": entry.fallback_used and entry.method == "gemini",
-                    "error_type": None,
-                    "explanation": entry.gemini_explanation or None,
-                },
-                "gemini_available": is_gemini_available(),
-                "recommendations": entry.results_json,
-            }
+            request.session["last_recommendations"] = _history_entry_to_result(entry, request.user)
             messages.success(request, "Loaded historical recommendation run into workspace.")
             return redirect("genai_recommender")
 
@@ -500,23 +503,7 @@ def export_pdf(request):
         if history_id is not None:
             entry = RecommendationHistory.objects.filter(id=history_id, user=request.user).first()
             if entry is not None:
-                result = {
-                    "app_user_id": request.user.id,
-                    "username": request.user.username,
-                    "mode": entry.mode,
-                    "mode_label": entry.mode_label,
-                    "method": entry.method,
-                    "top_n": entry.top_n,
-                    "is_cold_start": entry.is_cold_start,
-                    "fallback_used": entry.fallback_used,
-                    "fallback_reason": entry.fallback_reason,
-                    "gemini": {
-                        "used": entry.gemini_used,
-                        "source": entry.gemini_source,
-                        "explanation": entry.gemini_explanation,
-                    },
-                    "recommendations": entry.results_json,
-                }
+                result = _history_entry_to_result(entry, request.user)
 
     if result is None:
         result = request.session.get("last_recommendations")

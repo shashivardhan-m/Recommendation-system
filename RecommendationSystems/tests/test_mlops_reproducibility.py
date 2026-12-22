@@ -108,8 +108,8 @@ class TestDatasetAndArtifactReproducibility(unittest.TestCase):
             svd1, ts1 = load_svd_model(res1["svd_path"])
             svd2, ts2 = load_svd_model(res2["svd_path"])
             self.assertAlmostEqual(
-                predict_rating(svd1, ts1, 1, 50),
-                predict_rating(svd2, ts2, 1, 50),
+                predict_rating(svd1, 1, 50, trainset=ts1),
+                predict_rating(svd2, 1, 50, trainset=ts2),
                 places=8,
             )
 

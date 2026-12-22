@@ -1,7 +1,7 @@
 """Administrator views secured with Django auth, staff permissions, and CSRF POST actions."""
 
 from django.contrib import messages
-from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.contrib.auth import authenticate, login, logout
 from django.db import transaction
 from django.http import HttpResponseBadRequest, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -10,8 +10,6 @@ from django.views.decorators.http import require_POST
 from Recommendation_Systems.security import is_rate_limited, rate_limit_response, staff_required
 from users.forms import UserLoginForm
 from users.models import UserRegistrationModel
-
-User = get_user_model()
 
 
 def admin_login(request):

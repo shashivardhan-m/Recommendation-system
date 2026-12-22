@@ -82,10 +82,6 @@ class RateLimitError(GeminiRerankError):
     """Raised when Gemini API rate limits or quotas are exceeded."""
 
 
-class ConfigurationError(GeminiRerankError):
-    """Raised when Gemini configuration is invalid or missing."""
-
-
 class CandidateItem(BaseModel):
     """Score-aligned candidate movie metadata supplied to Gemini."""
 
@@ -741,17 +737,6 @@ def _fallback_response(
     )
 
 
-def validate_candidate_items(
-    candidate_ids: List[int],
-    known_item_ids: Optional[List[int]] = None,
-) -> List[int]:
-    """Validate candidate item IDs against known item IDs."""
-    if known_item_ids is None:
-        return [int(cid) for cid in candidate_ids if int(cid) > 0]
-    valid_ids = {int(i) for i in known_item_ids}
-    return [int(cid) for cid in candidate_ids if int(cid) in valid_ids]
-
-
 def build_rerank_candidates(
     hybrid_recommendations_list: Sequence[Tuple[int, float]],
     user_id: int,
@@ -801,6 +786,78 @@ def build_rerank_candidates(
             )
         )
     return enriched
+
+
+def _lookup_cached_rerank(
+    cache_key: str,
+    cache_dir: Optional[str],
+    original_ids: Sequence[int],
+    candidate_map: Dict[int, CandidateItem],
+    resolved_model: str,
+    requested_model: str,
+    resolved_tier: str,
+    in_rate: float,
+    out_rate: float,
+    t_start: float,
+) -> Optional[GeminiResponse]:
+    """Return a validated cached GeminiResponse if present and valid."""
+    cached = _load_cache_entry(cache_key, cache_dir=cache_dir)
+    if cached is None:
+        return None
+    try:
+        reranked_ids, rationale = _parse_and_validate_rerank(
+            json.dumps(
+                {
+                    "reranked_item_ids": cached["reranked_ranking"],
+                    "rationale": cached.get("explanation"),
+                }
+            ),
+            original_ids,
+        )
+    except ValueError:
+        return None
+
+    cached_model = cached.get("actual_model") or cached.get("model", resolved_model)
+    return GeminiResponse(
+        task_type="rerank",
+        success=True,
+        source="gemini_cache",
+        is_fallback=False,
+        is_mock=bool(cached.get("is_mock", False)),
+        cache_hit=True,
+        model=resolved_model,
+        requested_model=requested_model,
+        actual_model=cached_model,
+        billing_tier=resolved_tier,
+        cost_basis="cache_hit_zero_marginal_cost",
+        input_cost_per_1m_usd=in_rate,
+        output_cost_per_1m_usd=out_rate,
+        actual_billed_cost_usd=0.0 if resolved_tier == "free_tier" else None,
+        original_ranking=list(original_ids),
+        reranked_ranking=reranked_ids,
+        aligned_candidates=[candidate_map[i].model_dump() for i in reranked_ids],
+        explanation=rationale or cached.get("explanation"),
+        execution_time=round(time.perf_counter() - t_start, 6),
+        attempts=0,
+        prompt_tokens=int(cached.get("prompt_tokens", 0)),
+        completion_tokens=int(cached.get("completion_tokens", 0)),
+        thoughts_tokens=int(cached.get("thoughts_tokens", 0)),
+        total_tokens=int(cached.get("total_tokens", 0)),
+        estimated_cost_usd=0.0,
+        cache_key=cache_key,
+    )
+
+
+def _extract_raw_response_text(response: Any) -> Optional[str]:
+    """Extract raw JSON text from SDK text or parsed response attributes."""
+    raw_text = getattr(response, "text", None)
+    if (raw_text is None or not str(raw_text).strip()) and getattr(response, "parsed", None) is not None:
+        parsed_obj = response.parsed
+        if hasattr(parsed_obj, "model_dump_json"):
+            return parsed_obj.model_dump_json()
+        if isinstance(parsed_obj, dict):
+            return json.dumps(parsed_obj)
+    return raw_text
 
 
 def rerank_candidates(
@@ -862,93 +919,68 @@ def rerank_candidates(
         candidates=normalized,
     )
 
-    # Check cache first
     if use_cache:
-        cached = _load_cache_entry(cache_key, cache_dir=cache_dir)
-        if cached is not None:
-            try:
-                reranked_ids, rationale = _parse_and_validate_rerank(
-                    json.dumps({"reranked_item_ids": cached["reranked_ranking"], "rationale": cached.get("explanation")}),
-                    original_ids,
-                )
-                cached_model = cached.get("actual_model") or cached.get("model", resolved_model)
-                resp = GeminiResponse(
-                    task_type="rerank",
-                    success=True,
-                    source="gemini_cache",
-                    is_fallback=False,
-                    is_mock=bool(cached.get("is_mock", False)),
-                    cache_hit=True,
-                    model=resolved_model,
-                    requested_model=requested_model,
-                    actual_model=cached_model,
-                    billing_tier=resolved_tier,
-                    cost_basis="cache_hit_zero_marginal_cost",
-                    input_cost_per_1m_usd=in_rate,
-                    output_cost_per_1m_usd=out_rate,
-                    actual_billed_cost_usd=0.0 if resolved_tier == "free_tier" else None,
-                    original_ranking=original_ids,
-                    reranked_ranking=reranked_ids,
-                    aligned_candidates=[candidate_map[i].model_dump() for i in reranked_ids],
-                    explanation=rationale or cached.get("explanation"),
-                    execution_time=round(time.perf_counter() - t_start, 6),
-                    attempts=0,
-                    prompt_tokens=int(cached.get("prompt_tokens", 0)),
-                    completion_tokens=int(cached.get("completion_tokens", 0)),
-                    thoughts_tokens=int(cached.get("thoughts_tokens", 0)),
-                    total_tokens=int(cached.get("total_tokens", 0)),
-                    estimated_cost_usd=0.0,
-                    cache_key=cache_key,
-                )
-                if telemetry is not None:
-                    telemetry.record(resp)
-                return resp
-            except ValueError:
-                pass
+        cached_resp = _lookup_cached_rerank(
+            cache_key=cache_key,
+            cache_dir=cache_dir,
+            original_ids=original_ids,
+            candidate_map=candidate_map,
+            resolved_model=resolved_model,
+            requested_model=requested_model,
+            resolved_tier=resolved_tier,
+            in_rate=in_rate,
+            out_rate=out_rate,
+            t_start=t_start,
+        )
+        if cached_resp is not None:
+            if telemetry is not None:
+                telemetry.record(cached_resp)
+            return cached_resp
 
     using_mock_client = is_mock if is_mock is not None else (client is not None)
     resolved_key = _resolve_api_key(api_key)
 
-    if client is None and resolved_key is None:
+    def _record_and_return_fallback(
+        explanation: str,
+        error_type: str,
+        attempts: int = 0,
+        mock_flag: bool = False,
+        scheduled_wait_seconds: float = 0.0,
+    ) -> GeminiResponse:
         resp = _fallback_response(
             normalized,
             model=resolved_model,
-            explanation="Gemini API key not configured; returned original hybrid ranking",
-            error_type="missing_credentials",
+            explanation=explanation,
+            error_type=error_type,
             execution_time=round(time.perf_counter() - t_start, 6),
-            attempts=0,
+            attempts=attempts,
             cache_key=cache_key,
-            is_mock=False,
+            is_mock=mock_flag,
             requested_model=requested_model,
             billing_tier=resolved_tier,
             input_cost_per_1m_usd=in_rate,
             output_cost_per_1m_usd=out_rate,
+            scheduled_wait_seconds=scheduled_wait_seconds,
         )
         if telemetry is not None:
             telemetry.record(resp)
         return resp
+
+    if client is None and resolved_key is None:
+        return _record_and_return_fallback(
+            explanation="Gemini API key not configured; returned original hybrid ranking",
+            error_type="missing_credentials",
+        )
 
     try:
         from google import genai as google_genai
         from google.genai import types as genai_types
     except ImportError as exc:
-        resp = _fallback_response(
-            normalized,
-            model=resolved_model,
+        return _record_and_return_fallback(
             explanation=f"google-genai SDK unavailable: {exc}",
             error_type="sdk_missing",
-            execution_time=round(time.perf_counter() - t_start, 6),
-            attempts=0,
-            cache_key=cache_key,
-            is_mock=using_mock_client,
-            requested_model=requested_model,
-            billing_tier=resolved_tier,
-            input_cost_per_1m_usd=in_rate,
-            output_cost_per_1m_usd=out_rate,
+            mock_flag=using_mock_client,
         )
-        if telemetry is not None:
-            telemetry.record(resp)
-        return resp
 
     if client is None:
         client = google_genai.Client(
@@ -957,7 +989,9 @@ def rerank_candidates(
         )
 
     prompt = _build_prompt(clean_prefs, normalized)
-    est_request_tokens = int(round((len(SYSTEM_INSTRUCTION) + len(prompt)) / 3.0)) + effective_max_output_tokens
+    est_request_tokens = (
+        int(round((len(SYSTEM_INSTRUCTION) + len(prompt)) / 3.0)) + effective_max_output_tokens
+    )
     gen_config = genai_types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=temperature,
@@ -981,15 +1015,7 @@ def rerank_candidates(
                 contents=prompt,
                 config=gen_config,
             )
-
-            raw_text = getattr(response, "text", None)
-            if (raw_text is None or not str(raw_text).strip()) and getattr(response, "parsed", None) is not None:
-                parsed_obj = response.parsed
-                if hasattr(parsed_obj, "model_dump_json"):
-                    raw_text = parsed_obj.model_dump_json()
-                elif isinstance(parsed_obj, dict):
-                    raw_text = json.dumps(parsed_obj)
-
+            raw_text = _extract_raw_response_text(response)
             reranked_ids, rationale = _parse_and_validate_rerank(raw_text, original_ids)
 
             usage = getattr(response, "usage_metadata", None)
@@ -1100,41 +1126,13 @@ def rerank_candidates(
                 continue
             break
 
-    resp = _fallback_response(
-        normalized,
-        model=resolved_model,
+    return _record_and_return_fallback(
         explanation=f"Fallback to original hybrid ranking ({last_error_type}): {last_error_msg}",
         error_type=last_error_type,
-        execution_time=round(time.perf_counter() - t_start, 6),
         attempts=attempts,
-        cache_key=cache_key,
-        is_mock=using_mock_client,
-        requested_model=requested_model,
-        billing_tier=resolved_tier,
-        input_cost_per_1m_usd=in_rate,
-        output_cost_per_1m_usd=out_rate,
+        mock_flag=using_mock_client,
         scheduled_wait_seconds=scheduled_wait_seconds,
     )
-    if telemetry is not None:
-        telemetry.record(resp)
-    return resp
-
-
-def fallback_rerank(
-    candidate_ids: Sequence[int],
-    scores: Sequence[float],
-    method: str = "original",
-) -> List[int]:
-    """Deterministic fallback ranking when Gemini is unavailable."""
-    paired = list(zip((int(c) for c in candidate_ids), (float(s) for s in scores)))
-
-    if method == "original":
-        return [cid for cid, _ in paired]
-    if method == "score":
-        return [cid for cid, _ in sorted(paired, key=lambda x: (-x[1], x[0]))]
-    if method == "reverse":
-        return [cid for cid, _ in reversed(paired)]
-    return [cid for cid, _ in paired]
 
 
 def run_gemini_rerank_experiment(

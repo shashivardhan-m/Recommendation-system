@@ -5,8 +5,22 @@ Balances candidate relevance against pairwise content similarity to reduce
 redundancy and filter-bubble effects while preserving valid, unique item IDs.
 """
 
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import numpy as np
+
+
+def normalize_score_dict(scores: Dict[int, float]) -> Dict[int, float]:
+    """Min-max normalize a {item_id: score} dictionary to [0.0, 1.0]."""
+    if not scores:
+        return {}
+    vals = list(scores.values())
+    min_v = min(vals)
+    max_v = max(vals)
+    if max_v == min_v:
+        fill = 1.0 if max_v > 0.0 else 0.0
+        return {iid: fill for iid in scores}
+    span = max_v - min_v
+    return {iid: (val - min_v) / span for iid, val in scores.items()}
 
 
 def _normalize_candidate_scores(
@@ -31,15 +45,7 @@ def _normalize_candidate_scores(
     if not best_scores:
         return [], {}
 
-    vals = list(best_scores.values())
-    min_v = min(vals)
-    max_v = max(vals)
-    if max_v == min_v:
-        norm_scores = {iid: (1.0 if max_v > 0.0 else 0.0) for iid in best_scores}
-    else:
-        span = max_v - min_v
-        norm_scores = {iid: (val - min_v) / span for iid, val in best_scores.items()}
-
+    norm_scores = normalize_score_dict(best_scores)
     ordered_ids = sorted(norm_scores.keys(), key=lambda iid: (-norm_scores[iid], iid))
     return ordered_ids, norm_scores
 

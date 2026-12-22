@@ -25,6 +25,7 @@ from .config import (
     POSITIVE_RATING_THRESHOLD,
     SPLIT_METADATA_PATH,
     SPLIT_RATIOS,
+    _REPO_ROOT,
     resolve_ml100k_dir,
     resolve_ml100k_file,
 )
@@ -323,6 +324,48 @@ class ML100KLoader:
         )
         self.full_trainset = self.data.build_full_trainset()
 
+    @staticmethod
+    def _assert_disjoint_splits(
+        train_df: pd.DataFrame,
+        val_df: pd.DataFrame,
+        test_df: pd.DataFrame,
+        context: str = "splits",
+    ) -> Tuple[int, int, int]:
+        """Verify zero (user_id, item_id) overlap across train, validation, and test splits."""
+        train_pairs = set(zip(train_df["user_id"], train_df["item_id"]))
+        val_pairs = set(zip(val_df["user_id"], val_df["item_id"]))
+        test_pairs = set(zip(test_df["user_id"], test_df["item_id"]))
+
+        overlap_tv = len(train_pairs & val_pairs)
+        overlap_tt = len(train_pairs & test_pairs)
+        overlap_vt = len(val_pairs & test_pairs)
+        if overlap_tv or overlap_tt or overlap_vt:
+            raise AssertionError(
+                f"Overlapping records detected in {context}: "
+                f"train-val={overlap_tv}, train-test={overlap_tt}, val-test={overlap_vt}"
+            )
+        return overlap_tv, overlap_tt, overlap_vt
+
+    @staticmethod
+    def _df_to_rating_tuples(df: pd.DataFrame) -> List[Tuple[int, int, float]]:
+        return [
+            (int(u), int(i), float(r))
+            for u, i, r in df[["user_id", "item_id", "rating"]].itertuples(
+                index=False, name=None
+            )
+        ]
+
+    def _populate_surprise_splits(self, include_val: bool = True) -> None:
+        """Build Surprise Trainset and rating-tuple lists from split DataFrames."""
+        reader = Reader(rating_scale=(1, 5))
+        self.trainset = Dataset.load_from_df(
+            self.train_df[["user_id", "item_id", "rating"]], reader
+        ).build_full_trainset()
+        if include_val and self.val_df is not None:
+            self.valset = self._df_to_rating_tuples(self.val_df)
+        if self.test_df is not None:
+            self.testset = self._df_to_rating_tuples(self.test_df)
+
     def split_train_val_test(
         self,
         train_ratio: float = SPLIT_RATIOS[0],
@@ -384,36 +427,10 @@ class ML100KLoader:
             pd.concat(test_parts, ignore_index=True) if test_parts else ordered.iloc[0:0][cols]
         )
 
-        # Verify strict disjointness across splits
-        train_pairs = set(zip(self.train_df["user_id"], self.train_df["item_id"]))
-        val_pairs = set(zip(self.val_df["user_id"], self.val_df["item_id"]))
-        test_pairs = set(zip(self.test_df["user_id"], self.test_df["item_id"]))
-
-        overlap_tv = len(train_pairs & val_pairs)
-        overlap_tt = len(train_pairs & test_pairs)
-        overlap_vt = len(val_pairs & test_pairs)
-        if overlap_tv or overlap_tt or overlap_vt:
-            raise AssertionError(
-                f"Overlapping records detected between splits: "
-                f"train-val={overlap_tv}, train-test={overlap_tt}, val-test={overlap_vt}"
-            )
-
-        reader = Reader(rating_scale=(1, 5))
-        self.trainset = Dataset.load_from_df(
-            self.train_df[["user_id", "item_id", "rating"]], reader
-        ).build_full_trainset()
-        self.valset = [
-            (int(u), int(i), float(r))
-            for u, i, r in self.val_df[["user_id", "item_id", "rating"]].itertuples(
-                index=False, name=None
-            )
-        ]
-        self.testset = [
-            (int(u), int(i), float(r))
-            for u, i, r in self.test_df[["user_id", "item_id", "rating"]].itertuples(
-                index=False, name=None
-            )
-        ]
+        overlap_tv, overlap_tt, overlap_vt = self._assert_disjoint_splits(
+            self.train_df, self.val_df, self.test_df, context="splits"
+        )
+        self._populate_surprise_splits(include_val=True)
 
         total_n = len(self.ratings_df)
         self.split_stats = {
@@ -496,35 +513,10 @@ class ML100KLoader:
                     f"val=[{t_val_min}, {t_val_max}], test_min={t_test_min}"
                 )
 
-        train_pairs = set(zip(self.train_df["user_id"], self.train_df["item_id"]))
-        val_pairs = set(zip(self.val_df["user_id"], self.val_df["item_id"]))
-        test_pairs = set(zip(self.test_df["user_id"], self.test_df["item_id"]))
-
-        overlap_tv = len(train_pairs & val_pairs)
-        overlap_tt = len(train_pairs & test_pairs)
-        overlap_vt = len(val_pairs & test_pairs)
-        if overlap_tv or overlap_tt or overlap_vt:
-            raise AssertionError(
-                f"Overlapping records detected in global split: "
-                f"train-val={overlap_tv}, train-test={overlap_tt}, val-test={overlap_vt}"
-            )
-
-        reader = Reader(rating_scale=(1, 5))
-        self.trainset = Dataset.load_from_df(
-            self.train_df[["user_id", "item_id", "rating"]], reader
-        ).build_full_trainset()
-        self.valset = [
-            (int(u), int(i), float(r))
-            for u, i, r in self.val_df[["user_id", "item_id", "rating"]].itertuples(
-                index=False, name=None
-            )
-        ]
-        self.testset = [
-            (int(u), int(i), float(r))
-            for u, i, r in self.test_df[["user_id", "item_id", "rating"]].itertuples(
-                index=False, name=None
-            )
-        ]
+        overlap_tv, overlap_tt, overlap_vt = self._assert_disjoint_splits(
+            self.train_df, self.val_df, self.test_df, context="global split"
+        )
+        self._populate_surprise_splits(include_val=True)
 
         train_users = set(int(u) for u in self.train_df["user_id"].unique())
         val_users = set(int(u) for u in self.val_df["user_id"].unique())
@@ -617,16 +609,7 @@ class ML100KLoader:
             pd.concat(test_parts, ignore_index=True) if test_parts else ordered.iloc[0:0]
         )
 
-        reader = Reader(rating_scale=(1, 5))
-        self.trainset = Dataset.load_from_df(
-            self.train_df[["user_id", "item_id", "rating"]], reader
-        ).build_full_trainset()
-        self.testset = [
-            (int(uid), int(iid), float(r))
-            for uid, iid, r in self.test_df[["user_id", "item_id", "rating"]].itertuples(
-                index=False, name=None
-            )
-        ]
+        self._populate_surprise_splits(include_val=False)
         return self.trainset, self.testset
 
     def get_user_interactions(
@@ -678,11 +661,19 @@ class ML100KLoader:
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-        sanitized_cfg = {
-            k: (list(v) if isinstance(v, tuple) else v)
-            for k, v in CONFIG.items()
-            if k != "gemini_api_key"
-        }
+        path_keys = {"dataset_path", "gemini_cache_dir", "model_save_path", "split_metadata_path"}
+        sanitized_cfg = {}
+        for k, v in CONFIG.items():
+            if k == "gemini_api_key":
+                continue
+            if k in path_keys and isinstance(v, str) and os.path.isabs(v):
+                try:
+                    rel = os.path.relpath(v, _REPO_ROOT)
+                    sanitized_cfg[k] = rel if not rel.startswith("..") else v
+                except ValueError:
+                    sanitized_cfg[k] = v
+            else:
+                sanitized_cfg[k] = list(v) if isinstance(v, tuple) else v
 
         payload: Dict[str, Any] = {
             "dataset": {
