@@ -60,6 +60,18 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 
 ## 4. Dataset, Splitting, and Leakage Controls
 
+Download MovieLens locally with the setup command in section 9 before training or
+testing. The downloader verifies the GroupLens ZIP against a pinned SHA-256 and
+extracts only the required inputs and original README. Keep local datasets and
+Docker images containing them private. SVD and popularity loads now require matching
+checksums in a trusted model directory. The web service rebuilds invalid caches.
+
+The current `global_temporal` protocol freezes the movie catalog at the final
+training timestamp. Titles with later or missing release dates are excluded from
+training, validation, relevance judgments and candidate generation. The run config
+records each exclusion count under `catalog_filter`. Split statistics describe the
+original windows. The historical results below used the full catalog.
+
 * **MovieLens 100K (`RecommendationSystems/ml-100k/`):** `100,000` explicit ratings (`1–5`) across `943` users (`20–737` ratings, median `65.0`) and `1,682` movies (`19` genre flags), `0` nulls/duplicates, timestamps `1997-09-20` to `1998-04-22` UTC. Positive threshold: `rating >= 4` (`55,375` positive ratings, `55.38%`).
 * **Per-User Split (`70/15/15`):** Ordered per user by `(timestamp, item_id)` (`train=70,042`, `val=14,979`, `test=14,979`, `0` `(user_id, item_id)` overlap). Ranks $\mathcal{I} \setminus (\text{Train}_u \cup \text{Val}_u)$. Out of `943` users, **`887`** have $\ge 1$ positive test rating (`56` zero-relevant users excluded consistently).
 * **Global Temporal Split (`70/15/15`):** Partitioned strictly by wall-clock timestamp (`train <= 1998-02-09`, `test >= 1998-03-27`), removing cross-user future overlap (`N = 212` eligible test users; `155 / 212` = `73.1%` cold users).
@@ -87,7 +99,29 @@ Four distinct experimental tracks are preserved cleanly so earlier baselines rem
 **Improved Validation-Selected Pool (`per_user_v2/`, `C = 100, λ = 0.50`, `Candidate Recall@100 = 0.2099`):**
 - Validation tuning (`N_val = 898`) froze `C = 100, λ = 0.50`, raising `M5: Hybrid+MMR` on test (`N = 887`) to **`P@10 = 0.0445`**, **`R@10 = 0.0506`**, **`NDCG@10 = 0.0557`** `[0.0487, 0.0625]`, **`HR@10 = 0.2943`**, **`ILD@10 = 0.6214`**, `Cov@10 = 13.44%` at **`3.60 ms`** (`M4 -> M5 P@10 p_w_holm = 0.0371`, `ILD@10 p_w_holm = 9.64e-146`).
 
-### 5.2 Supplementary Global Temporal Evaluation (`global_temporal/`, `N = 212`)
+### 5.2 Release-filtered global temporal evaluation
+
+The training cutoff excluded 28 late or undated movies. Of 209 eligible test
+users, 154 had no training history. The MMR reranker scored 0.1905 nDCG@10 overall.
+The direction of the difference against popularity varied by user history.
+
+| nDCG@10 difference | New to training | Returning |
+|---|---:|---:|
+| MMR minus popularity | −0.0107 | +0.0282 |
+| MMR minus hybrid | +0.0113 | +0.0059 |
+
+[Paired bootstrap intervals and exclusion counts](docs/temporal_catalog.json)
+use 2,000 user resamples. The interval for MMR minus hybrid among returning
+users includes zero. Reproduce from `RecommendationSystems/` with
+
+```bash
+python experiments/run_benchmark.py --seed 42 --top-k 5,10 --methods M1,M2,M3,M4,M5 \
+  --cold-start-users 100 --cold-start-levels 0,1,3,5 --candidate-pool-size 50 \
+  --candidate-pool-sizes 20,50,100,200 --select-pool-on-validation \
+  --split-protocol global_temporal --include-adaptive-cold-start --output-dir /tmp/release-filtered
+```
+
+#### Historical full-catalog temporal evaluation (`global_temporal/`, `N = 212`)
 
 Under non-overlapping wall-clock windows (`train <= 1998-02-09`, `test >= 1998-03-27`; `73.1%` cold users; `C = 50, λ = 0.70`, `Candidate Recall@50 = 0.1687`):
 - `M2` rating error rises to **`RMSE = 1.0411`**, **`MAE = 0.8335`** (`+0.0362 RMSE` vs. per-user split).
@@ -154,7 +188,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install --upgrade pip && pip install -r requirements-dev.txt
 cp .env.example .env
 
-python RecommendationSystems/scripts/setup_dataset.py --verify-only --json
+python RecommendationSystems/scripts/setup_dataset.py --download --json
 cd RecommendationSystems
 python manage.py migrate --noinput
 python scripts/train_models.py --seed 42 --json
@@ -194,7 +228,7 @@ Executed **2026-12-07** in an isolated Python `3.12.9` virtual environment (`req
 
 ## 12. Dataset Attribution & Academic References
 
-Uses **MovieLens 100K** from **GroupLens Research** (`https://grouplens.org/datasets/movielens/100k/`, non-commercial research license; files in [`RecommendationSystems/ml-100k/`](RecommendationSystems/ml-100k/)).
+Uses **MovieLens 100K** from **GroupLens Research** (`https://grouplens.org/datasets/movielens/100k/`, non-commercial research license; download locally with the setup script). Do not redistribute local data or built images containing it.
 
 1. F. Maxwell Harper and Joseph A. Konstan. 2015. *The MovieLens Datasets: History and Context.* ACM Transactions on Interactive Intelligent Systems (TiiS) 5, 4, Article 19 (December 2015). DOI: [`10.1145/2827872`](https://doi.org/10.1145/2827872)
 2. Jonathan L. Herlocker, Joseph A. Konstan, Al Borchers, and John Riedl. 1999. *An Algorithmic Framework for Performing Collaborative Filtering.* Proceedings of ACM SIGIR '99. DOI: [`10.1145/312624.312682`](https://doi.org/10.1145/312624.312682)

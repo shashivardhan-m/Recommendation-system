@@ -44,7 +44,7 @@ jobs:
         run: ruff check .
 
       - name: Verify MovieLens 100K integrity & fingerprints
-        run: python RecommendationSystems/scripts/setup_dataset.py --verify-only --json
+        run: python RecommendationSystems/scripts/setup_dataset.py --download --json
 
       - name: Django system, migration & deploy checks
         working-directory: RecommendationSystems

@@ -292,14 +292,14 @@ def save_svd_model(
 
 
 def load_svd_model(filepath: Optional[str] = None) -> Tuple[SVD, object]:
-    """Load persisted SVD model and trainset from disk after optional manifest SHA-256 verification."""
+    """Load persisted SVD model and trainset from disk after mandatory manifest SHA-256 verification."""
     from .artifact_versioning import verify_artifact_checksum
 
     target_path = os.path.abspath(filepath or os.path.join(MODEL_SAVE_PATH, "svd_model.pkl"))
     if not os.path.isfile(target_path):
         raise FileNotFoundError(f"Saved SVD model not found at {target_path}")
 
-    verify_artifact_checksum(target_path, "svd", manifest_dir=os.path.dirname(target_path))
+    verify_artifact_checksum(target_path, "svd", manifest_dir=os.path.dirname(target_path), require_manifest=True)
 
     with open(target_path, "rb") as f:
         payload = pickle.load(f)

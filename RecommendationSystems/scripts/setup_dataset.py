@@ -8,6 +8,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -26,7 +27,8 @@ from recommendation.data_loader import compute_dataset_fingerprints, load_ml100k
 from recommendation.logging_utils import configure_structured_logger
 
 ML100K_DOWNLOAD_URL = "https://files.grouplens.org/datasets/movielens/ml-100k.zip"
-REQUIRED_FILES = ("u.data", "u.item", "u.genre", "u.info", "u.user")
+ML100K_SHA256 = "50d2a982c66986937beb9ffb3aa76efe955bf3d5c6b761f4e3a7cd717c6a3229"
+REQUIRED_FILES = ("u.data", "u.item", "u.genre", "u.info", "u.user", "u.occupation")
 
 
 def is_dataset_present(dataset_dir: str) -> bool:
@@ -43,26 +45,13 @@ def download_and_extract_ml100k(target_dir: str, url: str = ML100K_DOWNLOAD_URL)
     with tempfile.TemporaryDirectory() as tmpdir:
         archive_path = os.path.join(tmpdir, "ml-100k.zip")
         urllib.request.urlretrieve(url, archive_path)
-        extract_root = os.path.join(tmpdir, "extracted")
-        os.makedirs(extract_root, exist_ok=True)
-        real_root = os.path.realpath(extract_root)
-
-        with zipfile.ZipFile(archive_path, "r") as zf:
-            for member in zf.infolist():
-                member_dest = os.path.realpath(os.path.join(real_root, member.filename))
-                if not (member_dest == real_root or member_dest.startswith(real_root + os.sep)):
-                    raise ValueError(f"Blocked unsafe zip path: {member.filename}")
-            zf.extractall(real_root)
-
-        source_dir = os.path.join(real_root, "ml-100k")
-        if not os.path.isdir(source_dir):
-            source_dir = real_root
-
-        for fname in os.listdir(source_dir):
-            src = os.path.join(source_dir, fname)
-            dst = os.path.join(target_dir, fname)
-            if os.path.isfile(src):
-                shutil.copy2(src, dst)
+        with open(archive_path, "rb") as handle:
+            if hashlib.sha256(handle.read()).hexdigest() != ML100K_SHA256:
+                raise ValueError("MovieLens archive checksum mismatch")
+        with zipfile.ZipFile(archive_path) as zf:
+            for name in (*REQUIRED_FILES, "README"):
+                with zf.open("ml-100k/" + name) as source, open(os.path.join(target_dir, name), "wb") as dest:
+                    shutil.copyfileobj(source, dest)
 
     return target_dir
 

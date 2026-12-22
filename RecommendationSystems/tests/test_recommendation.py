@@ -145,6 +145,10 @@ class TestCollaborativeFiltering(unittest.TestCase):
             saved_path = collaborative.save_svd_model(self.svd, self.trainset, model_path)
             self.assertTrue(os.path.isfile(saved_path))
 
+            from recommendation.artifact_versioning import write_model_manifest
+            with self.assertRaisesRegex(ValueError, "Missing manifest"):
+                collaborative.load_svd_model(saved_path)
+            write_model_manifest({"svd": saved_path}, {}, output_dir=tmpdir)
             loaded_svd, loaded_ts = collaborative.load_svd_model(saved_path)
             self.assertAlmostEqual(
                 collaborative.predict_rating(self.svd, 10, 100, self.trainset),

@@ -25,7 +25,7 @@ COPY . /app
 
 WORKDIR /app/RecommendationSystems
 
-RUN python scripts/setup_dataset.py --verify-only && \
+RUN python scripts/setup_dataset.py --download && \
     python manage.py check && \
     python manage.py migrate --noinput && \
     python manage.py collectstatic --noinput && \

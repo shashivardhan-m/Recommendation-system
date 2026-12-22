@@ -47,3 +47,4 @@ ml-100k.zip
 *.swp
 *.swo
 *~
+/RecommendationSystems/ml-100k/

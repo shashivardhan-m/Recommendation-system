@@ -18,3 +18,4 @@ env
 RecommendationSystems/models/*.pkl
 RecommendationSystems/models/gemini_cache
 ml-100k.zip
+RecommendationSystems/ml-100k/

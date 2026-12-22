@@ -12,6 +12,7 @@ Compares six recommendation methods on MovieLens 100K (70/15/15 chronological sp
 """
 
 import argparse
+from datetime import datetime, timezone
 from collections import defaultdict
 import json
 import logging
@@ -341,6 +342,32 @@ def _run_validation_pool_sensitivity(
     }
 
 
+def freeze_catalog(loader, genre_matrix, sim_matrix, item_ids):
+    """Use one release-date cutoff for both validation and test."""
+    cutoff = int(loader.train_df["timestamp"].max())
+    indices = []
+    for pos, iid in enumerate(item_ids):
+        date = loader.item_details[iid].get("release_date")
+        try:
+            release = datetime.strptime(date, "%d-%b-%Y").replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if release.timestamp() <= cutoff:
+            indices.append(pos)
+    if not indices:
+        raise ValueError("No dated titles available at the training cutoff")
+    kept = [item_ids[i] for i in indices]
+    audit = {"train_end_utc_seconds": cutoff, "eligible_titles": len(kept),
+             "excluded_late_or_undated_titles": len(item_ids) - len(kept)}
+    for name in ("train_df", "val_df", "test_df"):
+        frame = getattr(loader, name)
+        eligible = frame[frame.item_id.isin(kept)].copy()
+        audit["excluded_rows_" + name] = len(frame) - len(eligible)
+        setattr(loader, name, eligible)
+    loader._populate_surprise_splits()
+    return genre_matrix[indices], sim_matrix[np.ix_(indices, indices)], kept, audit
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MovieLens 100K Recommendation Evaluation CLI")
     parser.add_argument("--seed", type=int, default=42)
@@ -439,6 +466,12 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     else:
         trainset, _, _ = loader.split_train_val_test()
     genre_matrix, sim_matrix, item_ids, _, _ = compute_content_features()
+    catalog_audit = None
+    if split_protocol == "global_temporal":
+        genre_matrix, sim_matrix, item_ids, catalog_audit = freeze_catalog(
+            loader, genre_matrix, sim_matrix, item_ids
+        )
+        trainset = loader.trainset
     all_items = set(int(i) for i in item_ids)
 
     # Identify all users in test_df vs eligible users (>= 1 relevant item with rating >= 4)
@@ -1133,7 +1166,10 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
     with open(os.path.join(out_dir, "api_telemetry.json"), "w", encoding="utf-8") as f:
         json.dump(api_telemetry_payload, f, indent=2)
 
+    from experiments.cohort_differences import paired_cohorts
     train_user_set = set(int(u) for u in loader.train_df["user_id"].unique())
+    if catalog_audit is not None:
+        catalog_audit["paired_differences"] = paired_cohorts(per_user_csv_rows, train_user_set, args.seed)
     config_payload = {
         "cli_args": vars(args),
         "split_protocol": split_protocol,
@@ -1160,6 +1196,7 @@ def run_benchmark(args: argparse.Namespace) -> Dict[str, Any]:
         "sampling_procedure": sampling_info,
         "cold_start_isolation_audit": cold_start_isolation_audit,
         "split_statistics": loader.split_stats,
+        "catalog_filter": catalog_audit,
         "dataset_fingerprints": compute_dataset_fingerprints(),
         "provenance": collect_runtime_provenance(),
     }

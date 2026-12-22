@@ -173,3 +173,46 @@ class TestDatasetAndArtifactReproducibility(unittest.TestCase):
                 handle.write(data)
             with self.assertRaises(ValueError):
                 load_svd_model(res["svd_path"])
+
+
+def test_catalog_cutoff_applies_to_all_splits_and_features():
+    import numpy as np
+    import pandas as pd
+    from unittest.mock import Mock
+    from experiments.run_benchmark import freeze_catalog
+
+    loader = Mock()
+    loader.item_details = {
+        3: {"release_date": "01-Jan-1970"},
+        7: {"release_date": "02-Jan-1970"},
+        8: {"release_date": ""},
+    }
+    frame = pd.DataFrame({"timestamp": [0, 0, 0], "item_id": [3, 7, 8]})
+    loader.train_df = loader.val_df = loader.test_df = frame
+    features, sim, ids, audit = freeze_catalog(loader, np.eye(3), np.eye(3), [3, 7, 8])
+    assert ids == [3]
+    assert features.shape == (1, 3) and sim.shape == (1, 1)
+    assert audit["excluded_rows_val_df"] == 2
+    assert loader.train_df.item_id.tolist() == loader.test_df.item_id.tolist() == [3]
+    loader._populate_surprise_splits.assert_called_once()
+
+
+def test_untrusted_archive_rejected(tmp_path):
+    from pathlib import Path
+    import pytest
+    from scripts.setup_dataset import download_and_extract_ml100k
+
+    with patch("urllib.request.urlretrieve", side_effect=lambda url, dest: Path(dest).write_bytes(b"invalid")):
+        with pytest.raises(ValueError, match="checksum mismatch"):
+            download_and_extract_ml100k(str(tmp_path))
+    assert not list(tmp_path.iterdir())
+
+
+def test_paired_cohorts_preserve_user_identity():
+    from experiments.cohort_differences import paired_cohorts
+    rows = [{"user_id": user, "method": method, "ndcg@10": score}
+            for user in (1, 2) for method, score in [("M1", 0.5), ("M4", 0.0), ("M5", user - 1)]]
+    assert paired_cohorts(rows[:-1], {2}, 42) is None
+    result = paired_cohorts(rows, {2}, 42)
+    assert result["new_to_training"]["M5_minus_M1"]["mean"] == -0.5
+    assert result["returning"]["M5_minus_M4"]["paired_95ci"] == [1.0, 1.0]

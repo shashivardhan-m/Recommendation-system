@@ -115,7 +115,7 @@ class RecommendationService:
             pop_model = None
             if os.path.isfile(pop_path):
                 try:
-                    verify_artifact_checksum(pop_path, "popularity", manifest_dir=MODEL_SAVE_PATH)
+                    verify_artifact_checksum(pop_path, "popularity", manifest_dir=MODEL_SAVE_PATH, require_manifest=True)
                     with open(pop_path, "rb") as f:
                         pop_model = pickle.load(f)
                 except Exception:
